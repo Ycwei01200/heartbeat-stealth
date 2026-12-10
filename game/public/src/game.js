@@ -127,8 +127,8 @@ viewArt.walkRear.src = new URL("../assets/iona-night-walk-rear.webp", import.met
 viewArt.sneakFront.src = new URL("../assets/iona-sneak-front.webp", import.meta.url).href;
 viewArt.sneakRear.src = new URL("../assets/iona-sneak-rear.webp", import.meta.url).href;
 const floorCanvas = document.createElement("canvas");
-floorCanvas.width = 640;
-floorCanvas.height = 240;
+floorCanvas.width = 320; // sampled at half size and scaled up: a quarter of the per-pixel work while walking
+floorCanvas.height = 120;
 const atlasCanvas = document.createElement("canvas");
 atlasCanvas.width = atlasCanvas.height = 512;
 viewArt.floorSurface = {
@@ -388,6 +388,7 @@ function releasePointer() {
 
 function setMode(mode) {
   if (mode !== "play") releasePointer();
+  if (mode !== "play") mock?.setTension(0);
   state.mode = mode;
   state.modeTime = 0;
   state.controlsOpen = false;
@@ -505,6 +506,24 @@ function pulseCost() {
 
 function addEvent(label) {
   state.events.push({ tMs: performance.now(), label });
+}
+
+/**
+ * How tense the moment is for the sample pulse (0..1), standing in for a real player's heart:
+ * being spotted, a guard searching close by and the alarm push it up; walking adds a little;
+ * keeping still in the dark halves it. Weighted so the alarm alone leaves you able to vanish.
+ */
+function sampleTension(p, inShadow, walking, sneaking) {
+  let near = 0;
+  for (const g of state.guards) {
+    if (g instanceof Camera || g.dormant || g.stunned > 0 || g.state !== "investigate") continue;
+    near = Math.max(near, clamp(1 - Math.hypot(g.x - p.x, g.y - p.y) / 220, 0, 1));
+  }
+  let tension = 0.6 * clamp(state.detection, 0, 1) + 0.25 * near;
+  if (state.lockdown > 0 || state.escape > 0) tension += 0.2;
+  if (walking && !sneaking) tension += 0.05;
+  if (inShadow && !walking) tension *= 0.5;
+  return clamp(tension, 0, 1);
 }
 
 function approach(value, target, rate, dt, tolerance) {
@@ -775,6 +794,7 @@ function update(dt, nowMs) {
     state.detection = Math.max(0, state.detection - dt * 0.35);
   }
   if (state.detection >= 1) return getCaught("SPOTTED");
+  if (signal === mock) mock.setTension(sampleTension(p, inShadow, inputLength > 0, sneaking));
 
   // --- escape timer (level 3).
   if (state.escape > 0) {
@@ -805,6 +825,7 @@ function update(dt, nowMs) {
 }
 
 function advanceWaves(dt) {
+  for (const g of state.guards) if (g.heardFlash) g.heardFlash = Math.max(0, g.heardFlash - dt);
   for (const wave of state.pings) {
     const previousAge = wave.age;
     wave.age += dt;
@@ -819,6 +840,7 @@ function advanceWaves(dt) {
         sound.blip(260, 0.15);
         addEvent("stun");
       } else if (g.hear(wave)) {
+        g.heardFlash = 1.6;
         sound.suspicious();
         addEvent("heard");
       }
@@ -1212,6 +1234,7 @@ function drawThirdPersonScene() {
     y: guard.y,
     aware: state.mode === "play" ? guard.aware ?? 0 : 0,
     investigating: state.mode === "play" && guard.state === "investigate",
+    heard: state.mode === "play" ? guard.heardFlash ?? 0 : 0,
     kind: guard instanceof Camera ? "camera" : "guard",
     alert: guard.stunned > 0 || guard.alertFlash > 0,
     color: guard.stunned > 0 ? COLORS.core : guard.alertFlash > 0 ?
@@ -1226,7 +1249,7 @@ function drawThirdPersonScene() {
     color: state.hasCore ? COLORS.exit : COLORS.core,
   });
 
-  const horizon = drawThirdPerson(ctx, level, state.player, objects, W, VIEW_H, viewArt, state.invisible);
+  const horizon = drawThirdPerson(ctx, level, state.player, objects, W, VIEW_H, viewArt, state.invisible, drawFloorRings);
   const mapX = W - 213;
   panel(mapX - 10, 14, 207, 158, 0.7);
   drawTacticalMap(ctx, level, state.player, objects, state.pings, mapX, 38, 187, 126);
@@ -1399,16 +1422,50 @@ function drawPings() {
     ctx.strokeStyle = wave.stun ? COLORS.core : COLORS.player;
     ctx.lineWidth = wave.stun ? 3 : 2;
     ctx.beginPath();
-    for (let ray = 0; ray < 64; ray++) {
-      const angle = (ray / 64) * Math.PI * 2;
-      const wall = level.castRay(wave.x, wave.y, angle, r);
-      const reach = wave.stun ? wall : Math.max(wall, r * WALL_REACH);
-      const x = wave.x + Math.cos(angle) * reach;
-      const y = wave.y + Math.sin(angle) * reach;
-      if (ray === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
+    waveOutline(wave, r).forEach(([x, y], ray) => (ray === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
     ctx.closePath();
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+/** The same wall-clipped ring outline as the map, as world points around the wave's centre. */
+function waveOutline(wave, r) {
+  const points = [];
+  for (let ray = 0; ray < 64; ray++) {
+    const angle = (ray / 64) * Math.PI * 2;
+    const wall = level.castRay(wave.x, wave.y, angle, r);
+    const reach = wave.stun ? wall : Math.max(wall, r * WALL_REACH);
+    points.push([wave.x + Math.cos(angle) * reach, wave.y + Math.sin(angle) * reach]);
+  }
+  return points;
+}
+
+/** Heartbeat rings laid on the floor of the chase view, so you can see how far your pulse carries. */
+function drawFloorRings(project) {
+  for (const wave of state.pings) {
+    const r = waveRadius(wave);
+    if (r < 2) continue;
+    const fade = 1 - wave.age / WAVE_LIFE;
+    ctx.save();
+    ctx.strokeStyle = wave.stun ? COLORS.core : COLORS.player;
+    ctx.shadowColor = ctx.strokeStyle;
+    ctx.shadowBlur = 10;
+    ctx.globalAlpha = 0.9 * fade;
+    ctx.lineWidth = wave.stun ? 4 : 3;
+    ctx.beginPath();
+    let open = false;
+    const outline = waveOutline(wave, r);
+    for (let i = 0; i <= outline.length; i++) {
+      const point = project(...outline[i % outline.length]);
+      if (!point) {
+        open = false;
+        continue;
+      }
+      if (open) ctx.lineTo(point.x, point.y);
+      else ctx.moveTo(point.x, point.y);
+      open = true;
+    }
     ctx.stroke();
     ctx.restore();
   }

@@ -128,13 +128,34 @@ export function nearbyPatrols(level, player, watchers) {
   return { ahead, behind };
 }
 
-export function drawThirdPerson(ctx, level, player, objects, width, height, art, invisible) {
+export function drawThirdPerson(ctx, level, player, objects, width, height, art, invisible, drawOnFloor) {
   const camera = getChaseCamera(level, player);
   const framing = playerFraming(camera, width, height);
   const { horizon } = framing;
   drawPerspective(ctx, level, camera, objects, width, height, horizon, art);
+  // Ground effects (heartbeat rings) go on the floor under Iona, not over her.
+  drawOnFloor?.(projectGround(camera, width, horizon));
   drawPlayerAnimation(ctx, player, framing, art, invisible);
   return horizon;
+}
+
+/**
+ * Maps a point on the floor to the screen for this camera, or null when it is behind the
+ * camera or too close to draw. Same projection as the floor and the sprites.
+ */
+export function projectGround(camera, width, horizon) {
+  const focal = width / (2 * VIEW_SPREAD);
+  const cos = Math.cos(camera.heading);
+  const sin = Math.sin(camera.heading);
+  const eye = camera.eye ?? PIVOT_HEIGHT;
+  return (wx, wy) => {
+    const dx = wx - camera.x;
+    const dy = wy - camera.y;
+    const depth = dx * cos + dy * sin;
+    if (depth < 12) return null;
+    const across = dy * cos - dx * sin;
+    return { x: width * camera.center + across * focal / depth, y: horizon + eye * focal / depth };
+  };
 }
 
 export function playerFraming(camera, width, height) {
@@ -236,7 +257,30 @@ function drawPerspective(ctx, level, camera, objects, width, height, horizon, ar
       const iconY = foot - (object.kind === "camera" ? 60 : 52) * scale;
       drawAwarenessIcon(ctx, x, iconY, object.aware ?? 0, Boolean(object.investigating), nowMs);
     }
+    if (visible && object.heard > 0) {
+      // Just above the awareness badge, kept on screen when the guard is close.
+      const badgeY = foot - (object.kind === "camera" ? 60 : 52) * scale;
+      drawHeardTag(ctx, x, Math.max(14, badgeY - 30), object.heard);
+    }
   }
+}
+
+/** "HEARD" over a guard your heartbeat ring just reached, fading out over its last half second. */
+function drawHeardTag(ctx, x, y, life) {
+  ctx.save();
+  ctx.globalAlpha = Math.min(1, life * 2);
+  ctx.font = "bold 13px sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  const w = ctx.measureText("HEARD").width + 14;
+  ctx.fillStyle = "rgba(10,14,12,0.85)";
+  ctx.fillRect(x - w / 2, y - 10, w, 20);
+  ctx.strokeStyle = "#ff7a9c";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x - w / 2, y - 10, w, 20);
+  ctx.fillStyle = "#ff7a9c";
+  ctx.fillText("HEARD", x, y + 1);
+  ctx.restore();
 }
 
 const ALERT_YELLOW = [251, 191, 36];

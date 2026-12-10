@@ -114,7 +114,15 @@ function parseSignal(text) {
   return null;
 }
 
-const wss = new WebSocketServer({ server, path: "/ws" });
+// The game only listens on this socket, so tiny messages are plenty. Every socket gets an error
+// handler: without one, a single malformed frame from any client would crash the whole server.
+const wss = new WebSocketServer({ server, path: "/ws", maxPayload: 1024 });
+wss.on("connection", (socket) => {
+  socket.on("error", () => socket.terminate());
+});
+wss.on("error", (err) => console.error("WebSocket server error:", err.message));
+// A broken HTTP request (bad headers, a dropped socket) closes that connection, not the server.
+server.on("clientError", (_err, socket) => socket.destroy());
 function broadcast(msg) {
   const text = JSON.stringify(msg);
   for (const client of wss.clients) if (client.readyState === 1) client.send(text);

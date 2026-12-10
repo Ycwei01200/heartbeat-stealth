@@ -226,3 +226,14 @@ test("the garden's central passage can put moving patrols on both sides", () => 
   }
   assert.ok(overlappingFrames >= 30, "the two directions overlap for at least half a second");
 });
+
+test("floor points project like the floor itself: centred ahead, lower when nearer, hidden behind", async () => {
+  const { projectGround } = await import("../public/src/first-person.js");
+  const project = projectGround({ x: 0, y: 0, heading: 0, center: 0.5, eye: 30 }, 1280, 300);
+  const far = project(400, 0);
+  const near = project(100, 0);
+  assert.equal(far.x, 640);
+  assert.ok(near.y > far.y && far.y > 300, "nearer floor sits lower on screen, all below the horizon");
+  assert.ok(project(100, 40).x > 640, "+y is to the right when facing +x, as on the floor");
+  assert.equal(project(-50, 0), null);
+});

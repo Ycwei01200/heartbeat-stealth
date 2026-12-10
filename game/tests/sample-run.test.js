@@ -1,7 +1,7 @@
 // The sample run: playing without the phone, on a simulated pulse you can push with P.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MockSignal, PulseTracker, PANIC_RISE } from "../public/src/signals.js";
+import { MockSignal, PulseTracker, PANIC_RISE, TENSION_RISE } from "../public/src/signals.js";
 
 function runMock(mock, seconds, startMs) {
   let now = startMs;
@@ -26,6 +26,33 @@ test("holding P pushes the sample pulse up, and letting go settles it back to re
   runMock(mock, 10, now);
   assert.equal(mock.target, 70);
   assert.ok(!mock.panicking);
+});
+
+test("scares jolt the sample pulse but it always settles back to resting", () => {
+  const mock = new MockSignal(new PulseTracker(), { restingBpm: 70, keys: new Set() });
+  let now = 0;
+  for (let i = 0; i < 3; i++) {
+    mock.startle();
+    assert.ok(mock.target > 85, "a scare jolts the pulse");
+    now = runMock(mock, 8, now);
+  }
+  now = runMock(mock, 30, now);
+  assert.equal(mock.target, 70, "three scares leave nothing behind");
+  assert.ok(Math.abs(mock.current - 70) < 1);
+});
+
+test("in-game tension drives the sample pulse up, and easing off brings it down", () => {
+  const mock = new MockSignal(new PulseTracker(), { restingBpm: 70, keys: new Set() });
+  mock.setTension(1);
+  let now = runMock(mock, 2, 0);
+  assert.ok(mock.target > 85 && mock.target < 100, `rises over a few seconds, got ${mock.target}`);
+  now = runMock(mock, 4, now);
+  assert.equal(mock.target, 70 + TENSION_RISE);
+  mock.setTension(0);
+  now = runMock(mock, 2, now);
+  assert.ok(mock.target > 80, "calming down is slower than getting worked up");
+  runMock(mock, 10, now);
+  assert.equal(mock.target, 70);
 });
 
 test("the sample pulse feeds the tracker like the phone does", () => {

@@ -189,11 +189,16 @@ export class LiveSignal {
 
 /**
  * Sample pulse for playing without a phone (the "sample run"), and for development.
- * Hold P to act out panic: the pulse climbs while P is held and settles back once released.
- * Development keys: "]" raise, "[" lower, "\\" reset.
+ * The game raises it when things get tense (setTension: being spotted, the alarm, a guard
+ * close by), like a real player's heart would, and it settles back when they ease off.
+ * Hold P to act out extra panic: the pulse climbs while P is held and settles once released.
+ * Development keys: "]" raise the resting pulse, "[" lower it, "\\" reset it.
  * Produces readings about once a second with a little noise, like the real SDK.
  */
 export const PANIC_RISE = 35; // bpm above resting that holding P reaches
+export const TENSION_RISE = 30; // bpm above resting that full in-game tension reaches
+const RISE_RATE = 10; // bpm per second while tension pulls the pulse up
+const CALM_RATE = 6; // bpm per second back down: slower than it went up, like a real heart
 
 export class MockSignal {
   constructor(tracker, { restingBpm = 72, keys } = {}) {
@@ -206,12 +211,14 @@ export class MockSignal {
     this.listeners = [];
     this.keys = keys ?? new Set();
     this.panicking = false;
+    this.tension = 0; // 0..1, set by the game every frame
     if (!keys && typeof addEventListener === "function") {
       addEventListener("keydown", (e) => this.keys.add(e.key.toLowerCase()));
       addEventListener("keyup", (e) => this.keys.delete(e.key.toLowerCase()));
       addEventListener("blur", () => this.keys.clear());
     }
     this.restingBpm = restingBpm;
+    this.defaultRestingBpm = restingBpm;
   }
 
   onPulse(fn) {
@@ -222,20 +229,27 @@ export class MockSignal {
     return true;
   }
 
-  /** "]" raises the heart rate, "[" lowers it, "\" snaps back to resting. */
+  /** How tense the situation is, 0..1. The pulse drifts towards resting + 30 bpm × tension. */
+  setTension(value) {
+    this.tension = Math.max(0, Math.min(1, Number(value) || 0));
+  }
+
   update(dt, nowMs) {
+    if (this.keys.has("]")) this.restingBpm = Math.min(120, this.restingBpm + 30 * dt);
+    if (this.keys.has("[")) this.restingBpm = Math.max(50, this.restingBpm - 30 * dt);
+    if (this.keys.has("\\")) this.restingBpm = this.defaultRestingBpm;
     const rest = this.restingBpm;
+    const settle = rest + TENSION_RISE * this.tension;
     if (this.keys.has("p")) {
       this.panicking = true;
-      this.target = Math.min(rest + PANIC_RISE, Math.max(this.target, rest) + 30 * dt);
-    } else if (this.panicking) {
-      // Released: breathe it back down, slower than it went up, like a real heart.
-      this.target = Math.max(rest, this.target - 6 * dt);
-      if (this.target === rest) this.panicking = false;
+      this.target = Math.min(Math.max(rest + PANIC_RISE, settle), Math.max(this.target, settle) + 30 * dt);
+    } else if (this.target < settle) {
+      this.target = Math.min(settle, this.target + RISE_RATE * dt);
+    } else if (this.target > settle) {
+      // Calming down (after P, a scare or the danger passing) is slower than getting worked up.
+      this.target = Math.max(settle, this.target - CALM_RATE * dt);
     }
-    if (this.keys.has("]")) this.target = Math.min(150, this.target + 30 * dt);
-    if (this.keys.has("[")) this.target = Math.max(50, this.target - 30 * dt);
-    if (this.keys.has("\\")) this.target = this.restingBpm;
+    if (this.panicking && !this.keys.has("p") && this.target <= settle) this.panicking = false;
     this.current += (this.target - this.current) * Math.min(1, dt * 0.8);
     if (nowMs >= this.nextReadingMs) {
       this.nextReadingMs = nowMs + 800 + Math.random() * 600;
@@ -244,10 +258,9 @@ export class MockSignal {
     }
   }
 
-  /** Called by the jump-scare so the mock reacts like a startled player would. */
+  /** Called by the jump-scare and the alarm: a jolt that then settles back like any other rise. */
   startle() {
     this.target = Math.min(150, this.target + 22);
-    setTimeout(() => (this.target = Math.max(this.restingBpm, this.target - 18)), 6000);
   }
 }
 
