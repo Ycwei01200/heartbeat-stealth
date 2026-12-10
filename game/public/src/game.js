@@ -698,8 +698,10 @@ function update(dt, nowMs) {
   }
 
   advanceWaves(dt);
+  let pulsed = false;
   if (beat) {
     const attack = state.pulseQueued;
+    pulsed = attack;
     state.pulseQueued = false;
     sound.heartbeat(stress, attack);
     if (attack) {
@@ -715,6 +717,7 @@ function update(dt, nowMs) {
     moved: travelled,
     turned: wrapAngle(p.heading - headingBefore),
     beat: Boolean(beat),
+    pulsed,
     sneakMoving: sneaking && p.moving,
     invisible: state.invisible,
     hasCore: state.hasCore,

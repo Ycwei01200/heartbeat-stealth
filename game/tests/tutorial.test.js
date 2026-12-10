@@ -7,7 +7,7 @@ function memoryStorage() {
   return { data, getItem: (k) => data.get(k) ?? null, setItem: (k, v) => data.set(k, String(v)) };
 }
 
-const idle = { moved: 0, turned: 0, beat: false, sneakMoving: false, invisible: false, hasCore: false };
+const idle = { moved: 0, turned: 0, beat: false, pulsed: false, sneakMoving: false, invisible: false, hasCore: false };
 const ids = () => TUTORIAL_STEPS.map((s) => s.id);
 
 test("training walks through every step by doing it, then remembers it is finished", () => {
@@ -39,6 +39,12 @@ test("training walks through every step by doing it, then remembers it is finish
   assert.equal(t.step.id, "vanish");
   play(20, { invisible: true });
   hold();
+  assert.equal(t.step.id, "pulse");
+  play(30, { beat: true });
+  assert.equal(t.step.id, "pulse", "ordinary beats do not count as a pulse attack");
+  assert.equal(t.cleared, 0);
+  play(1, { beat: true, pulsed: true });
+  hold();
   assert.equal(t.step.id, "core");
   play(1, { hasCore: true });
   assert.equal(t.active, false, "the last step ends at once");
@@ -47,15 +53,17 @@ test("training walks through every step by doing it, then remembers it is finish
   const again = new Tutorial(storage);
   again.start();
   assert.equal(again.active, false, "a finished training does not come back");
-  assert.deepEqual(ids(), ["move", "look", "ring", "sneak", "shadow", "vanish", "core"]);
+  assert.deepEqual(ids(), ["move", "look", "ring", "sneak", "shadow", "vanish", "pulse", "core"]);
 });
 
 test("steps the player cannot do yet move on after their timeout", () => {
-  const t = new Tutorial(memoryStorage());
-  t.start();
-  t.index = ids().indexOf("vanish");
-  for (let i = 0; i < 25 * 30 + 2; i++) t.update(1 / 30, idle);
-  assert.equal(t.cleared > 0, true, "too tense to vanish still lets the training continue");
+  for (const id of ["vanish", "pulse"]) {
+    const t = new Tutorial(memoryStorage());
+    t.start();
+    t.index = ids().indexOf(id);
+    for (let i = 0; i < 25 * 30 + 2; i++) t.update(1 / 30, idle);
+    assert.equal(t.cleared > 0, true, `${id} cannot hold the training up`);
+  }
 });
 
 test("skipping ends the training for good; quitting midway does not", () => {

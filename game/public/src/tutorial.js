@@ -6,7 +6,7 @@ export const TUTORIAL_KEY = "heartbeat-stealth.tutorialDone";
 /**
  * Each step reads one measure per frame and is cleared when the total reaches `need`.
  * `timeout` (seconds) moves on anyway, for steps the player may not be able to do yet
- * (no pulse reading, or too tense to vanish).
+ * (no pulse reading, too tense to vanish, or not enough SHADOW for a pulse).
  */
 export const TUTORIAL_STEPS = [
   { id: "move", title: "Walk", detail: "Press W A S D to move Iona.", keys: ["W", "A", "S", "D"],
@@ -21,6 +21,8 @@ export const TUTORIAL_STEPS = [
     measure: (f, dt) => dt, need: 6 },
   { id: "vanish", title: "Vanish", detail: "Hold SPACE to vanish. It drains SHADOW and fails if you panic.", keys: ["SPACE"],
     measure: (f, dt) => (f.invisible ? dt : 0), need: 0.6, timeout: 25 },
+  { id: "pulse", title: "Heart pulse", detail: "Tap F: your next beat sends a strong ring that stuns guards it touches. Costs SHADOW.", keys: ["F"],
+    measure: (f) => (f.pulsed ? 1 : 0), need: 1, timeout: 25 },
   { id: "core", title: "Steal the core", detail: "Follow the gold CORE marker. Then get out through the EXIT.",
     measure: (f) => (f.hasCore ? 1 : 0), need: 1 },
 ];
@@ -74,7 +76,7 @@ export class Tutorial {
   }
 
   /**
-   * Feed one frame of play. f: { moved, turned, beat, sneakMoving, invisible, hasCore }.
+   * Feed one frame of play. f: { moved, turned, beat, pulsed, sneakMoving, invisible, hasCore }.
    */
   update(dt, f) {
     const step = this.step;
