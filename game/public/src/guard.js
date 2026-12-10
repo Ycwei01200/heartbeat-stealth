@@ -86,7 +86,8 @@ export class Guard {
       return;
     }
     this.alertFlash = Math.max(0, this.alertFlash - dt * 1.5);
-    const speed = (this.state === "investigate" ? 95 : 62) * this.speedBoost;
+    // Scaled with the player's walk (84) so a chase keeps the same balance as before.
+    const speed = (this.state === "investigate" ? 69 : 45) * this.speedBoost;
 
     if (this.wait > 0) {
       this.wait -= dt;

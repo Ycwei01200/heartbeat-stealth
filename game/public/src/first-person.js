@@ -3,9 +3,21 @@ import { waveRadius } from "./heartbeat.js";
 import { wrapAngle } from "./guard.js";
 
 const VIEW_SPREAD = Math.tan(Math.PI / 5);
-const RAY_COUNT = 640;
 const WALL_HEIGHT = 64;
-const CHASE_HEIGHT = 37;
+const FLOOR_ATLAS_SIZE = 512;
+const SCENE_LIGHT = [
+  { sky: "#19294d", mist: [100, 128, 153], stone: [177, 174, 151] },
+  { sky: "#102843", mist: [76, 125, 145], stone: [151, 177, 177] },
+  { sky: "#251f3d", mist: [110, 96, 132], stone: [180, 151, 134] },
+];
+// Orbit camera: it circles a point at Iona's chest, and that point always lands on the same
+// screen row, so zooming, wall pull-in and looking up or down never make her jump on screen.
+const PIVOT_HEIGHT = 30;
+const PIVOT_SCREEN = 0.42; // fraction of the view height where her chest sits
+const EYE_MIN = 10; // the camera never dips under the floor...
+const EYE_MAX = 56; // ...or rises above the walls (the raycaster cannot draw wall tops)
+const MIN_CHASE = 72; // closest the camera gets; nearer walls are cut away instead
+export const DEFAULT_PITCH = 0.12; // a slight look-down, like an open-world action game
 // Sole positions in atlas cells, measured from the top of each 512 px gait frame.
 const GAIT_FOOT_ROWS = [[496, 482, 496, 486], [465, 449, 460, 448]];
 
@@ -16,7 +28,7 @@ export function toWorldMovement(heading, strafe, forward) {
 }
 
 /** Traverse tiles by crossing successive grid boundaries. Direction has a forward component of one. */
-export function castViewRay(level, origin, dx, dy) {
+export function castViewRay(level, origin, dx, dy, minDepth = 0) {
   let x = Math.floor(origin.x / TILE);
   let y = Math.floor(origin.y / TILE);
   const sx = Math.sign(dx);
@@ -35,7 +47,7 @@ export function castViewRay(level, origin, dx, dy) {
       y += sy;
       nextY += stepY;
     }
-    if (level.blocksSightAt((x + 0.5) * TILE, (y + 0.5) * TILE)) {
+    if (depth >= minDepth && level.blocksSightAt((x + 0.5) * TILE, (y + 0.5) * TILE)) {
       const along = vertical ? origin.y + dy * depth : origin.x + dx * depth;
       return { depth, tile: level.grid[y]?.[x] ?? "#", vertical, seam: along - Math.floor(along / TILE) * TILE };
     }
@@ -44,34 +56,52 @@ export function castViewRay(level, origin, dx, dy) {
 }
 
 /** How far behind Iona the chase camera sits when nothing is in the way. */
-export const CHASE_DISTANCE = 84;
+export const CHASE_DISTANCE = 112;
 
-/**
- * How far behind Iona the camera can sit without entering a wall. Probes a narrow fan behind
- * her, not one line, so the distance changes gradually while the view swings past a corner.
- */
-export function chaseDistance(level, player) {
+/** Free space straight behind Iona, probed with a narrow fan so it changes gradually past corners. */
+function wallClearance(level, player) {
   let clearance = Infinity;
   for (const spread of [-0.3, 0, 0.3]) {
     const angle = player.heading + Math.PI + spread;
     clearance = Math.min(clearance, castViewRay(level, player, Math.cos(angle), Math.sin(angle)).depth);
   }
-  return Math.max(0, Math.min(CHASE_DISTANCE, clearance - 7));
+  return Math.max(0, clearance - 7);
 }
 
 /**
- * The chase camera orbits Iona: it always sits on the line straight behind her, so she stays the
- * centre of every turn. A wall behind her pulls it in closer; it never goes inside a wall.
+ * How far behind Iona (along the ground) the camera sits. A wall behind her pulls it in, but
+ * never nearer than MIN_CHASE: closer than that, the wall between camera and Iona is cut away.
+ */
+export function chaseDistance(level, player) {
+  return Math.max(MIN_CHASE, Math.min(player.camRest ?? CHASE_DISTANCE, wallClearance(level, player)));
+}
+
+/** How far the camera may tilt at a given distance and still stay between floor and wall tops. */
+export function pitchLimits(distance) {
+  const d = Math.max(1, distance);
+  return { min: -Math.atan((PIVOT_HEIGHT - EYE_MIN) / d), max: Math.atan((EYE_MAX - PIVOT_HEIGHT) / d) };
+}
+
+/**
+ * The chase camera orbits Iona: it sits on the line straight behind her and looks at her chest,
+ * so she stays the centre of every turn. Tilting raises or lowers the camera along that orbit.
  */
 export function getChaseCamera(level, player) {
   const back = toWorldMovement(player.heading, 0, -1);
   // player.camDist is the smoothed distance from the game loop; never further than the wall allows.
-  const distance = Math.min(chaseDistance(level, player), player.camDist ?? CHASE_DISTANCE);
+  const clearance = wallClearance(level, player);
+  const distance = Math.max(MIN_CHASE, Math.min(chaseDistance(level, player), player.camDist ?? Infinity));
+  const limits = pitchLimits(distance);
+  const pitch = Math.max(limits.min, Math.min(limits.max, player.camPitch ?? DEFAULT_PITCH));
   return {
     x: player.x + back.x * distance,
     y: player.y + back.y * distance,
     heading: player.heading,
+    pitch,
+    eye: PIVOT_HEIGHT + distance * Math.tan(pitch),
+    center: 0.5 - (player.camLead ?? 0),
     distance,
+    clip: Math.max(0, distance - clearance), // walls nearer than this are cut away
     near: Math.max(8, distance - 2), // guards between the camera and Iona are not drawn
   };
 }
@@ -100,46 +130,68 @@ export function nearbyPatrols(level, player, watchers) {
 
 export function drawThirdPerson(ctx, level, player, objects, width, height, art, invisible) {
   const camera = getChaseCamera(level, player);
-  const horizon = height * 0.43 + (player.moving ? Math.cos(player.stride * 2) * 1.8 : 0);
+  const framing = playerFraming(camera, width, height);
+  const { horizon } = framing;
   drawPerspective(ctx, level, camera, objects, width, height, horizon, art);
-  drawPlayerAnimation(ctx, player, camera.distance, width, height, horizon, art, invisible);
+  drawPlayerAnimation(ctx, player, framing, art, invisible);
   return horizon;
+}
+
+export function playerFraming(camera, width, height) {
+  const focal = width / (2 * VIEW_SPREAD);
+  const pivotY = height * PIVOT_SCREEN;
+  // Looking down tips the horizon up by the same angle, which keeps her chest on pivotY.
+  const horizon = pivotY - Math.tan(camera.pitch) * focal;
+  const scale = focal / camera.distance;
+  const spriteHeight = 36 * scale;
+  // Her feet are on the floor exactly where the floor is drawn: eye height below the horizon.
+  const groundY = horizon + (camera.eye ?? PIVOT_HEIGHT) * scale;
+  return { x: width * camera.center, groundY, horizon, spriteHeight };
 }
 
 function drawPerspective(ctx, level, camera, objects, width, height, horizon, art) {
   const cos = Math.cos(camera.heading);
   const sin = Math.sin(camera.heading);
   const focal = width / (2 * VIEW_SPREAD);
-  const column = width / RAY_COUNT;
-  const distances = new Float64Array(RAY_COUNT);
-  drawGround(ctx, level, camera, cos, sin, width, height, horizon, focal, art);
-  for (let i = 0; i < RAY_COUNT; i++) {
-    const plane = (2 * (i + 0.5) / RAY_COUNT - 1) * VIEW_SPREAD;
-    const hit = castViewRay(level, camera, cos - sin * plane, sin + cos * plane);
+  const rayCount = Math.ceil(width);
+  const column = width / rayCount;
+  if (art.wallDepths?.length !== rayCount) art.wallDepths = new Float64Array(rayCount);
+  const distances = art.wallDepths;
+  const centerX = width * camera.center;
+  const wallArt = art.textures.naturalWidth ? art.textures : null;
+  const halfWidth = wallArt ? Math.floor(wallArt.naturalWidth / 2) : 0;
+  const halfHeight = wallArt ? Math.floor(wallArt.naturalHeight / 2) : 0;
+  const eye = camera.eye ?? PIVOT_HEIGHT;
+  const lightScheme = SCENE_LIGHT[level.index] ?? SCENE_LIGHT[0];
+  drawGround(ctx, level, camera, cos, sin, width, height, horizon, focal, art, lightScheme);
+  // Quantize the distance fog so neighboring columns can share their paint state.
+  const fog = lightScheme.wallFog ??= Array.from({ length: 48 }, (_, i) =>
+    `rgba(${lightScheme.mist.join(",")},${i / 64})`);
+  for (let i = 0; i < rayCount; i++) {
+    const plane = ((i + 0.5) * column - centerX) / focal;
+    const hit = castViewRay(level, camera, cos - sin * plane, sin + cos * plane, camera.clip ?? 0);
     distances[i] = hit.depth;
     const depth = Math.max(3, hit.depth);
-    const top = horizon - (WALL_HEIGHT - CHASE_HEIGHT) * focal / depth;
+    const top = horizon - (WALL_HEIGHT - eye) * focal / depth;
     const size = WALL_HEIGHT * focal / depth;
     const light = Math.max(0.18, 1 / (1 + depth / 210)) * (hit.vertical ? 0.82 : 1);
-    const groove = hit.tile === "O" && hit.seam % 8 < 2;
-    const colors = groove ? [144, 130, 106] : hit.tile === "O" ? [217, 201, 163] : [182, 160, 127];
-    ctx.fillStyle = `rgb(${colors.map((color) => Math.round(color * light)).join(",")})`;
     const x = Math.floor(i * column);
     const w = Math.floor((i + 1) * column) - x;
-    if (art.textures.naturalWidth) {
-      const halfWidth = Math.floor(art.textures.naturalWidth / 2);
-      const halfHeight = Math.floor(art.textures.naturalHeight / 2);
-      const srcX = (hit.tile === "O" ? halfWidth : 0) + Math.min(halfWidth - 1, Math.floor(hit.seam / TILE * halfWidth));
+    if (wallArt) {
+      const srcX = (hit.tile === "O" ? halfWidth : 0) + Math.min(halfWidth - 1, hit.seam / TILE * halfWidth);
       const topVisible = Math.max(0, top);
       const bottomVisible = Math.min(height, top + size);
       if (bottomVisible > topVisible) {
-        ctx.drawImage(art.textures, srcX, (topVisible - top) / size * halfHeight, 1,
+        ctx.drawImage(wallArt, srcX, (topVisible - top) / size * halfHeight, 1,
           (bottomVisible - topVisible) / size * halfHeight, x, topVisible, w, bottomVisible - topVisible);
-        ctx.fillStyle = `rgba(34,48,42,${0.13 + (1 - light) * 0.62})`;
+        ctx.fillStyle = fog[Math.round((1 - light) * 42)];
         ctx.fillRect(x, topVisible, w, bottomVisible - topVisible);
       }
       continue;
     }
+    const groove = hit.tile === "O" && hit.seam % 8 < 2;
+    const colors = groove ? [144, 130, 106] : hit.tile === "O" ? [217, 201, 163] : [182, 160, 127];
+    ctx.fillStyle = `rgb(${colors.map((color) => Math.round(color * light)).join(",")})`;
     ctx.fillRect(x, top, w, size);
     ctx.fillStyle = "rgba(40,29,22,0.36)";
     ctx.fillRect(x, top + size * 0.91, w, size * 0.09);
@@ -153,24 +205,31 @@ function drawPerspective(ctx, level, camera, objects, width, height, horizon, ar
   const points = objects.map((object) => ({ object, ...relativeToCamera(object, camera, cos, sin) }));
   const nowMs = performance.now();
   for (const { object, depth, across } of points.sort((a, b) => b.depth - a.depth)) {
-    if (depth < camera.near || Math.abs(across) > depth * VIEW_SPREAD + 20) continue;
+    if (depth < camera.near) continue;
     const scale = focal / depth;
-    const x = width / 2 + across * scale;
-    const foot = horizon + CHASE_HEIGHT * scale;
+    const x = centerX + across * scale;
+    const foot = horizon + eye * scale;
     const half = 18 * scale;
+    if (x + half < 0 || x - half > width) continue;
     const first = Math.max(0, Math.floor((x - half) / column));
-    const last = Math.min(RAY_COUNT - 1, Math.floor((x + half) / column));
+    const last = Math.min(rayCount - 1, Math.floor((x + half) / column));
     let visible = false;
+    let span = -1;
     ctx.save();
     ctx.beginPath();
-    for (let i = first; i <= last; i++) {
-      if (depth < distances[i]) {
-        ctx.rect(i * column, 0, column + 1, height);
+    for (let i = first; i <= last + 1; i++) {
+      if (i <= last && depth < distances[i]) {
+        if (span < 0) span = i;
+      } else if (span >= 0) {
+        ctx.rect(span * column, 0, (i - span) * column, height);
+        span = -1;
         visible = true;
       }
     }
-    ctx.clip();
-    drawObject(ctx, object, x, foot, scale, art.guard);
+    if (visible) {
+      ctx.clip();
+      drawObject(ctx, object, x, foot, scale, art, nowMs);
+    }
     ctx.restore();
     const watcher = object.kind === "guard" || object.kind === "camera";
     if (visible && watcher && (object.aware > 0.01 || object.investigating)) {
@@ -231,7 +290,9 @@ export function drawOffscreenAlerts(ctx, player, watchers, width, height, nowMs)
   for (const watcher of watchers) {
     if (!(watcher.aware > 0.02)) continue;
     const rel = wrapAngle(Math.atan2(watcher.y - player.y, watcher.x - player.x) - player.heading);
-    if (Math.abs(rel) <= halfAngle + 0.05) continue;
+    const lead = player.camLead ?? 0;
+    const edge = lead === 0 ? halfAngle : Math.atan(VIEW_SPREAD * (1 + Math.sign(rel) * 2 * lead));
+    if (Math.abs(rel) <= edge + 0.05) continue;
     const aware = Math.min(1, watcher.aware);
     const ax = width / 2 + Math.sin(rel) * (width / 2 - 70);
     const ay = height / 2 - Math.cos(rel) * (height / 2 - 70);
@@ -258,68 +319,167 @@ export function drawOffscreenAlerts(ctx, player, watchers, width, height, nowMs)
   return drawn;
 }
 
-function drawGround(ctx, level, camera, cos, sin, width, height, horizon, focal, art) {
+function drawGround(ctx, level, camera, cos, sin, width, height, horizon, focal, art, { sky: zenith, mist, stone }) {
   const floorHeight = height - horizon;
   const sky = ctx.createLinearGradient(0, 0, 0, horizon);
-  sky.addColorStop(0, "#4c675a");
-  sky.addColorStop(1, "#87917a");
+  sky.addColorStop(0, zenith);
+  sky.addColorStop(1, `rgb(${mist.join(",")})`);
   ctx.fillStyle = sky;
-  ctx.fillRect(0, 0, width, horizon);
-  if (art.canopy.naturalWidth) ctx.drawImage(art.canopy, 0, 0, width, horizon + 3);
-  ctx.fillStyle = "#526659";
+  if (horizon > 0) {
+    ctx.fillRect(0, 0, width, horizon);
+    if (art.scenery?.naturalWidth) {
+      const { naturalWidth, naturalHeight } = art.scenery;
+      const band = Math.floor(naturalHeight / 3);
+      const backdropWidth = width * 1.16;
+      const backdropHeight = Math.max(horizon, backdropWidth * band / naturalWidth);
+      const offset = (width - backdropWidth) * (0.5 + sin * 0.45);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, width, horizon + 1);
+      ctx.clip();
+      ctx.drawImage(art.scenery, 0, (level.index ?? 0) * band, naturalWidth, band,
+        offset, horizon - backdropHeight, backdropWidth, backdropHeight);
+      ctx.restore();
+    } else if (art.canopy.naturalWidth) {
+      ctx.drawImage(art.canopy, 0, 0, width, horizon + 3);
+    }
+  }
+  ctx.fillStyle = `rgb(${mist.join(",")})`;
   ctx.fillRect(0, horizon, width, floorHeight);
   const surface = art.floorSurface;
   if (!surface || !art.textures.naturalWidth) return;
   if (!surface.tiles) {
-    surface.atlasContext.drawImage(art.textures, 0, 0, 256, 256);
-    surface.tiles = surface.atlasContext.getImageData(0, 0, 256, 256)?.data;
+    surface.atlasContext.drawImage(art.textures, 0, 0, FLOOR_ATLAS_SIZE, FLOOR_ATLAS_SIZE);
+    surface.tiles = surface.atlasContext.getImageData(0, 0, FLOOR_ATLAS_SIZE, FLOOR_ATLAS_SIZE)?.data;
     surface.frame = surface.context.createImageData(surface.canvas.width, surface.canvas.height);
   }
   if (!surface.tiles || !surface.frame) return;
   const { canvas, context, tiles, frame } = surface;
+  const cached = surface.floorPose;
+  const eye = camera.eye ?? PIVOT_HEIGHT;
+  if (cached?.level === level && cached.x === camera.x && cached.y === camera.y &&
+      cached.heading === camera.heading && cached.center === camera.center &&
+      cached.width === width && cached.floorHeight === floorHeight && cached.eye === eye) {
+    ctx.drawImage(canvas, 0, horizon, width, floorHeight);
+    return;
+  }
+  const grid = level.grid;
+  const samplesPerRow = canvas.width;
+  const pixelStep = width / (samplesPerRow * focal * TILE);
+  const startOffset = 0.5 - samplesPerRow * camera.center;
+  const data = frame.data;
+  const atlasSize = Math.sqrt(tiles.length / 4);
+  const halfAtlas = atlasSize / 2;
+  const texelsPerTile = halfAtlas / 2;
+  const [mistR, mistG, mistB] = mist;
+  const [stoneR, stoneG, stoneB] = stone;
   for (let y = 0, index = 0; y < canvas.height; y++) {
-    const forward = CHASE_HEIGHT * focal / ((y + 0.5) / canvas.height * floorHeight);
+    const forward = eye * focal / ((y + 0.5) / canvas.height * floorHeight);
     const visibility = Math.max(0, 1 - forward / 680);
-    for (let x = 0; x < canvas.width; x++, index += 4) {
-      const side = ((x + 0.5) / canvas.width - 0.5) * width * forward / focal;
-      const wx = (camera.x + forward * cos - side * sin) / TILE;
-      const wy = (camera.y + forward * sin + side * cos) / TILE;
-      const col = Math.floor(wx);
-      const row = Math.floor(wy);
-      const tile = level.grid[row]?.[col];
-      const texX = wx * 0.5;
-      const texY = wy * 0.5;
-      const tileX = Math.floor((texX - Math.floor(texX)) * 128) + (tile === "B" ? 128 : 0);
-      const tileY = Math.floor((texY - Math.floor(texY)) * 128) + 128;
-      const sample = (tileY * 256 + tileX) * 4;
-      const shade = tile === "~" ? 0.6 : 0.92;
-      const material = tile === "B" || tile === "m" ? 1 : 0.46;
-      frame.data[index] = 82 + ((tiles[sample] * material + 181 * (1 - material)) * shade - 82) * visibility;
-      frame.data[index + 1] = 102 + ((tiles[sample + 1] * material + 173 * (1 - material)) * shade - 102) * visibility;
-      frame.data[index + 2] = 89 + ((tiles[sample + 2] * material + 151 * (1 - material)) * shade - 89) * visibility;
-      frame.data[index + 3] = 255;
+    const dx = -sin * forward * pixelStep;
+    const dy = cos * forward * pixelStep;
+    const startX = (camera.x + forward * cos) / TILE + dx * startOffset;
+    const startY = (camera.y + forward * sin) / TILE + dy * startOffset;
+    for (let x = 0; x < samplesPerRow; x++, index += 4) {
+      const wx = startX + dx * x;
+      const wy = startY + dy * x;
+      const tile = grid[Math.floor(wy)]?.[Math.floor(wx)];
+      // The atlas repeats every two world tiles. Masking keeps negative coordinates wrapped.
+      const tileX = (Math.floor(wx * texelsPerTile) & (halfAtlas - 1)) + (tile === "B" ? halfAtlas : 0);
+      const tileY = (Math.floor(wy * texelsPerTile) & (halfAtlas - 1)) + halfAtlas;
+      const sample = (tileY * atlasSize + tileX) * 4;
+      const shade = tile === "~" ? 0.56 : 0.95;
+      // At grazing angles the texture would shimmer. Blend it into the local stone color.
+      const material = (tile === "B" || tile === "m" ? 1 : 0.7) * Math.min(1, 330 / forward);
+      data[index] = mistR + ((tiles[sample] * material + stoneR * (1 - material)) * shade - mistR) * visibility;
+      data[index + 1] = mistG + ((tiles[sample + 1] * material + stoneG * (1 - material)) * shade - mistG) * visibility;
+      data[index + 2] = mistB + ((tiles[sample + 2] * material + stoneB * (1 - material)) * shade - mistB) * visibility;
+      data[index + 3] = 255;
     }
   }
   context.putImageData(frame, 0, 0);
+  surface.floorPose = { level, x: camera.x, y: camera.y, heading: camera.heading, center: camera.center, width, floorHeight, eye };
   ctx.drawImage(canvas, 0, horizon, width, floorHeight);
 }
 
-function drawPlayerAnimation(ctx, player, distance, width, height, horizon, art, invisible) {
-  const image = player.moving ? art.gaits : art.idle;
-  if (!image.naturalWidth) return;
-  const columns = player.moving ? 4 : 2;
-  const rows = player.moving ? 2 : 1;
-  const frame = player.moving ? Math.floor(player.stride / (Math.PI / 2)) % columns : Number(player.sneaking);
-  const row = player.moving && player.sneaking ? 1 : 0;
+const DIRECTION_ROWS = [null, 3, 1, 2, 0]; // back, rear quarter, side, front quarter, front
+const DIRECTION_SOLE = 304 / 320; // packed atlases share a foot baseline
+const SECTOR_ANGLE = Math.PI / 4;
+const SECTOR_HYSTERESIS = Math.PI / 36;
+
+export function spriteSector(angle, previous) {
+  const relative = wrapAngle(angle);
+  if (previous !== undefined &&
+      Math.abs(wrapAngle(relative - previous * SECTOR_ANGLE)) <= SECTOR_ANGLE / 2 + SECTOR_HYSTERESIS) {
+    return previous;
+  }
+  const nearest = Math.round(relative / SECTOR_ANGLE);
+  return nearest === -4 ? 4 : nearest || 0;
+}
+
+export function playerSpriteFrame(player, art, sector = player.spriteSector ?? spriteSector((player.facingAngle ?? player.heading) - player.heading)) {
+  const direction = Math.abs(sector);
+  const row = DIRECTION_ROWS[direction];
+  const phase = Math.floor(player.stride / (Math.PI / 2)) % 4;
+  const mirror = sector < 0;
+  const rear = direction < 2;
+  const gaitAtlas = player.sneaking
+    ? (rear ? art.sneakRear : art.sneakFront)
+    : (rear ? art.walkRear : art.walkFront);
+
+  if (gaitAtlas?.naturalWidth) {
+    const gaitPhase = Math.floor(player.stride / (Math.PI / 3)) % 6;
+    const pose = player.motion ?? (player.moving ? "walk" : "idle");
+    let col = 0;
+    if (pose === "walk" || (pose === "settle" && player.motionTime < 0.055)) col = gaitPhase + 2;
+    else if (pose === "start" || pose === "pivot") col = 1;
+    return {
+      image: gaitAtlas, columns: 8, rows: rear ? 2 : 3, col, row: rear ? direction : row,
+      sole: DIRECTION_SOLE, mirror,
+    };
+  }
+
+  if (direction === 1 && (!player.moving || player.sneaking) && art.rearQuarter?.naturalWidth) {
+    const cell = player.moving ? phase + 2 : Number(player.sneaking);
+    return { image: art.rearQuarter, columns: 3, rows: 2, col: cell % 3, row: Math.floor(cell / 3), sole: DIRECTION_SOLE, mirror };
+  }
+
+  if (direction === 1 && !player.sneaking && art.directionGaits?.naturalWidth) {
+    return { image: art.directionGaits, columns: 4, rows: 4, col: player.moving ? phase : 0, row, sole: DIRECTION_SOLE, mirror };
+  }
+  if (direction >= 2 && player.sneaking && player.moving && art.directionGaits?.naturalWidth) {
+    return { image: art.directionGaits, columns: 4, rows: 4, col: phase, row, sole: DIRECTION_SOLE, mirror };
+  }
+  if (direction >= 2 && art.directions?.naturalWidth) {
+    const col = player.moving ? phase + 2 : Number(player.sneaking);
+    return { image: art.directions, columns: 6, rows: 3, col, row, sole: DIRECTION_SOLE, mirror };
+  }
+
+  if (player.moving) {
+    const row = Number(player.sneaking);
+    return { image: art.gaits, columns: 4, rows: 2, col: phase, row, sole: GAIT_FOOT_ROWS[row][phase] / 512, mirror };
+  }
+  return { image: art.idle, columns: 2, rows: 1, col: Number(player.sneaking), row: 0, sole: 960 / 1024, mirror };
+}
+
+export function drawPlayerSprite(ctx, sprite, x, groundY, spriteHeight) {
+  const { image, columns, rows, col, row, sole, mirror } = sprite;
   const frameWidth = image.naturalWidth / columns;
   const frameHeight = image.naturalHeight / rows;
-  const footRow = player.moving ? GAIT_FOOT_ROWS[row][frame] : 960;
-  const focal = width / (2 * VIEW_SPREAD);
-  const scale = focal / Math.max(26, distance);
-  const spriteHeight = Math.min(height * 0.45, 36 * scale);
   const spriteWidth = spriteHeight * frameWidth / frameHeight;
-  const groundY = Math.min(height - 4, horizon + CHASE_HEIGHT * scale) - spriteHeight * 0.035;
-  const x = width / 2;
+  ctx.save();
+  ctx.translate(x, groundY);
+  if (mirror) ctx.scale(-1, 1);
+  ctx.drawImage(image, col * frameWidth, row * frameHeight, frameWidth, frameHeight,
+    -spriteWidth / 2, -spriteHeight * sole, spriteWidth, spriteHeight);
+  ctx.restore();
+}
+
+function drawPlayerAnimation(ctx, player, { x, groundY, spriteHeight }, art, invisible) {
+  const sprite = playerSpriteFrame(player, art);
+  const { image, columns, rows } = sprite;
+  if (!image.naturalWidth) return;
+  const spriteWidth = spriteHeight * (image.naturalWidth / columns) / (image.naturalHeight / rows);
   ctx.save();
   // Larger, softer contact shadow: a flattened radial falloff under the feet.
   ctx.save();
@@ -340,8 +500,7 @@ function drawPlayerAnimation(ctx, player, distance, width, height, horizon, art,
     ctx.shadowColor = "rgba(94,234,212,0.9)";
     ctx.shadowBlur = 18 + 4 * Math.sin(performance.now() / 180);
   }
-  ctx.drawImage(image, frame * frameWidth, row * frameHeight, frameWidth, frameHeight,
-    x - spriteWidth / 2, groundY - spriteHeight * footRow / frameHeight, spriteWidth, spriteHeight);
+  drawPlayerSprite(ctx, sprite, x, groundY, spriteHeight);
   ctx.restore();
 }
 
@@ -358,11 +517,12 @@ function drawDustPuffs(ctx, stride, x, groundY, spriteWidth, spriteHeight) {
   }
 }
 
-function drawObject(ctx, object, x, foot, s, guardArt) {
+function drawObject(ctx, object, x, foot, s, art, nowMs) {
   ctx.save();
   ctx.translate(x, foot);
   ctx.scale(s, s);
   ctx.fillStyle = object.color;
+  const guardArt = art.sentry?.naturalWidth ? art.sentry : art.guard;
   if (object.kind === "guard" && guardArt.naturalWidth) {
     ctx.fillStyle = "rgba(35,35,25,0.34)";
     ctx.beginPath();
@@ -398,21 +558,80 @@ function drawObject(ctx, object, x, foot, s, guardArt) {
     ctx.fill();
     ctx.fillStyle = "#443d32";
     ctx.fillRect(-7, -25, 14, 3);
-  } else {
-    const y = object.kind === "camera" ? -44 : -15;
-    ctx.beginPath();
-    ctx.moveTo(0, y - 7);
-    ctx.lineTo(8, y);
-    ctx.lineTo(0, y + 7);
-    ctx.lineTo(-8, y);
-    ctx.closePath();
-    ctx.fill();
-  }
+  } else if (object.kind === "camera") drawSecurityCamera(ctx, object.color);
+  else if (object.prop === "exit") drawExit(ctx, object.color);
+  else drawRelic(ctx, object, art.relics, nowMs);
   ctx.restore();
 }
 
+function drawRelic(ctx, object, atlas, nowMs) {
+  const intel = object.kind === "intel";
+  const glow = ctx.createRadialGradient(0, -12, 0, 0, -12, 18);
+  glow.addColorStop(0, intel ? "rgba(250,199,111,0.35)" : "rgba(116,248,255,0.7)");
+  glow.addColorStop(1, "transparent");
+  ctx.fillStyle = glow;
+  ctx.globalAlpha = 0.78 + 0.22 * Math.sin(nowMs / 400);
+  ctx.fillRect(-18, -30, 36, 36);
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = "rgba(12,17,28,0.48)";
+  ctx.beginPath();
+  ctx.ellipse(0, -1, 11, 2.4, 0, 0, Math.PI * 2);
+  ctx.fill();
+  if (atlas?.naturalWidth) {
+    const cellWidth = Math.floor(atlas.naturalWidth / 2);
+    const width = intel ? 28 : 33;
+    const height = width * atlas.naturalHeight / cellWidth;
+    const base = intel ? 0.89 : 0.995;
+    ctx.drawImage(atlas, intel ? cellWidth : 0, 0, cellWidth, atlas.naturalHeight,
+      -width / 2, -height * base, width, height);
+    return;
+  }
+  ctx.fillStyle = "#bda16d";
+  ctx.fillRect(-6, -5, 12, 5);
+  ctx.fillStyle = object.color;
+  ctx.beginPath();
+  ctx.moveTo(0, -23);
+  ctx.lineTo(6, -15);
+  ctx.lineTo(4, -7);
+  ctx.lineTo(-4, -7);
+  ctx.lineTo(-6, -15);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function drawSecurityCamera(ctx, lampColor) {
+  ctx.fillStyle = "#485564";
+  ctx.fillRect(-0.8, -42, 1.6, 42);
+  ctx.fillStyle = "#9eaeb7";
+  ctx.fillRect(-1.2, -42, 0.7, 42);
+  ctx.fillStyle = "#233145";
+  ctx.fillRect(-6, -48, 12, 7);
+  ctx.fillStyle = "#668296";
+  ctx.fillRect(-6, -48, 12, 1.4);
+  ctx.fillStyle = lampColor;
+  ctx.beginPath();
+  ctx.arc(2.5, -44.5, 2.1, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawExit(ctx, color) {
+  ctx.strokeStyle = color;
+  ctx.fillStyle = "rgba(66,255,204,0.12)";
+  ctx.lineWidth = 0.7;
+  ctx.beginPath();
+  ctx.ellipse(0, -1, 15, 4.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(-7, -1);
+  ctx.lineTo(-7, -22);
+  ctx.quadraticCurveTo(0, -31, 7, -22);
+  ctx.lineTo(7, -1);
+  ctx.stroke();
+}
+
 export function drawTacticalMap(ctx, level, player, objects, waves, x, y, width, height) {
-  const scale = 0.36;
+  const scale = 0.26; // about 18 m across, so nearby patrols fit on the map
   const originX = x + width / 2 - player.x * scale;
   const originY = y + height / 2 - player.y * scale;
   const tileSize = TILE * scale;
@@ -477,8 +696,19 @@ export function drawTacticalMap(ctx, level, player, objects, waves, x, y, width,
   for (const object of objects) {
     const { depth, across } = relativeToCamera(object, player, cos, sin);
     const isWatcher = object.kind === "guard" || object.kind === "camera";
-    if (isWatcher && (depth <= 0 || Math.abs(across) > depth * VIEW_SPREAD ||
-      !level.lineOfSight(player.x, player.y, object.x, object.y))) continue;
+    // Every guard is on the map, like enemies on an open-world minimap. The ones Iona cannot
+    // see right now are drawn faded, so the map still tells you who is watching.
+    const seen = !isWatcher || (depth > 0 && Math.abs(across) <= depth * VIEW_SPREAD &&
+      level.lineOfSight(player.x, player.y, object.x, object.y));
+    ctx.globalAlpha = seen ? 1 : 0.6;
+    if (object.kind === "guard") {
+      // A guard beyond the map's edge is pinned to the rim, in the direction it stands.
+      const inset = 6;
+      const ex = Math.max(x + inset, Math.min(x + width - inset, originX + object.x * scale));
+      const ey = Math.max(y + inset, Math.min(y + height - inset, originY + object.y * scale));
+      drawGuardMark(ctx, object, ex, ey);
+      continue;
+    }
     let px = originX + object.x * scale;
     let py = originY + object.y * scale;
     if (object.kind === "objective") {
@@ -493,8 +723,6 @@ export function drawTacticalMap(ctx, level, player, objects, waves, x, y, width,
       ctx.rect(px - 2.2, py - 2.2, 4.4, 4.4);
       ctx.fill();
       ctx.stroke();
-    } else if (object.kind === "guard") {
-      drawGuardMark(ctx, object, px, py);
     } else {
       ctx.fillStyle = object.color;
       ctx.beginPath();
@@ -502,6 +730,7 @@ export function drawTacticalMap(ctx, level, player, objects, waves, x, y, width,
       ctx.fill();
     }
   }
+  ctx.globalAlpha = 1;
   ctx.lineWidth = 1;
   for (const wave of waves) {
     ctx.strokeStyle = wave.stun ? "#7dd3fc" : "#f472b6";
@@ -560,7 +789,7 @@ function drawGuardMark(ctx, object, px, py) {
   ctx.strokeStyle = "#4a1212";
   ctx.lineWidth = 0.8;
   ctx.beginPath();
-  ctx.arc(px, py, 2.6, 0, Math.PI * 2);
+  ctx.arc(px, py, 3.4, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
 }

@@ -12,16 +12,21 @@
 // The heart rate comes from the Presage SmartSpectra SDK on the phone (see signals.js).
 
 import { Level, LEVELS, TILE } from "./level.js";
-import { Guard, Camera } from "./guard.js";
+import { Guard, Camera, wrapAngle } from "./guard.js";
 import { PulseTracker, LiveSignal, MockSignal, clamp } from "./signals.js";
 import { Sound } from "./audio.js";
 import { drawRunChart } from "./chart.js";
 import { paintRomanMap } from "./roman-map.js";
-import { CHASE_DISTANCE, chaseDistance, drawOffscreenAlerts, getChaseCamera, drawThirdPerson, drawTacticalMap, nearbyPatrols, toWorldMovement } from "./first-person.js";
+import {
+  CHASE_DISTANCE, chaseDistance, drawOffscreenAlerts, drawPlayerSprite, drawTacticalMap, drawThirdPerson,
+  getChaseCamera, nearbyPatrols, pitchLimits, DEFAULT_PITCH, playerFraming, playerSpriteFrame, spriteSector, toWorldMovement,
+} from "./first-person.js";
 import { Collisions } from "../vendor/collisions/Collisions.mjs";
+import { rotateTo } from "../vendor/phaser/rotate-to.mjs";
 import { Effects } from "./fx.js";
 import { drawGrain, drawHeartbeatPulse, drawHiddenGrade } from "./screen-fx.js";
 import { drawTitleBackdrop } from "./title-scene.js";
+import { Tutorial } from "./tutorial.js";
 import { advanceBeat, createWave, drawTarot, PULSE_COST, TAROT, WALL_REACH, waveRadius, waveReaches, WAVE_LIFE, WAVE_TRAVEL } from "./heartbeat.js";
 
 const W = 1280;
@@ -34,11 +39,18 @@ const SAMPLE_CALIBRATION_SECONDS = 6; // the sample pulse is steady, so a short 
 const SAMPLE_MIN_READINGS = 4;
 const PLAYER_R = 11; // drawing and detection size
 const PLAYER_BODY_R = 9; // round collision body: slides around wall corners instead of catching on them
-// Iona stays in the middle of the screen; the mouse swings the world around her (the camera
-// orbits her at a fixed distance). Nothing turns the camera except the player: no auto-correction.
 const MOUSE_TURN = 0.0014; // radians per pixel of mouse movement while the pointer is locked
-const TURN_SMOOTH = 16; // how quickly queued mouse turning is applied (per second): no jerky steps
-const ACCEL = 14; // how fast walking speed builds up and dies down (per second)
+const MOUSE_PITCH = 0.0011;
+const TURN_SMOOTH = 24; // mouse turn response per second
+const BODY_TURN_SPEED = 24; // radians per second, independent of the orbit camera
+const MOVE_ACCEL = 1800; // world units per second squared
+const MOVE_BRAKE = 2600;
+// 20 world units are one metre and Iona is 36 units tall. A brisk walk of about 4.2 m/s with
+// steps of about 1.8 m gives 2.3 steps a second, close to the cadence of open-world action games.
+const WALK_SPEED = 84;
+const SNEAK_SPEED = 52;
+const WALK_STEP_LENGTH = 36;
+const SNEAK_STEP_LENGTH = 24;
 const CALM = 0.2; // below this stress you charge shadow
 const SHAKY = 0.6; // above this you can't vanish
 // Type: a Roman serif for titles and numbers, a clean sans for everything you read in play.
@@ -86,19 +98,39 @@ const viewArt = {
   textures: new Image(),
   guard: new Image(),
   canopy: new Image(),
+  scenery: new Image(),
+  relics: new Image(),
+  sentry: new Image(),
   idle: new Image(),
   gaits: new Image(),
+  directions: new Image(),
+  directionGaits: new Image(),
+  rearQuarter: new Image(),
+  walkFront: new Image(),
+  walkRear: new Image(),
+  sneakFront: new Image(),
+  sneakRear: new Image(),
 };
-viewArt.textures.src = new URL("../assets/view-textures.png", import.meta.url).href;
+viewArt.textures.src = new URL("../assets/roman-night-materials.webp", import.meta.url).href;
 viewArt.guard.src = new URL("../assets/view-guard.png", import.meta.url).href;
 viewArt.canopy.src = new URL("../assets/view-canopy.png", import.meta.url).href;
+viewArt.scenery.src = new URL("../assets/roman-night-scenery.webp", import.meta.url).href;
+viewArt.relics.src = new URL("../assets/roman-relics.webp", import.meta.url).href;
+viewArt.sentry.src = new URL("../assets/roman-sentry.webp", import.meta.url).href;
 viewArt.idle.src = new URL("../assets/iona-idle.png", import.meta.url).href;
 viewArt.gaits.src = new URL("../assets/iona-gaits.png", import.meta.url).href;
+viewArt.directions.src = new URL("../assets/iona-directions.webp", import.meta.url).href;
+viewArt.directionGaits.src = new URL("../assets/iona-direction-gaits.webp", import.meta.url).href;
+viewArt.rearQuarter.src = new URL("../assets/iona-rear-quarter.webp", import.meta.url).href;
+viewArt.walkFront.src = new URL("../assets/iona-walk-front.webp", import.meta.url).href;
+viewArt.walkRear.src = new URL("../assets/iona-night-walk-rear.webp", import.meta.url).href;
+viewArt.sneakFront.src = new URL("../assets/iona-sneak-front.webp", import.meta.url).href;
+viewArt.sneakRear.src = new URL("../assets/iona-sneak-rear.webp", import.meta.url).href;
 const floorCanvas = document.createElement("canvas");
-floorCanvas.width = 384;
-floorCanvas.height = 108;
+floorCanvas.width = 640;
+floorCanvas.height = 240;
 const atlasCanvas = document.createElement("canvas");
-atlasCanvas.width = atlasCanvas.height = 256;
+atlasCanvas.width = atlasCanvas.height = 512;
 viewArt.floorSurface = {
   canvas: floorCanvas,
   context: floorCanvas.getContext("2d"),
@@ -111,6 +143,14 @@ const SCENE_FOR_MODE = { title: "title", calibrate: "title", intro: "play", play
 sound.setScene("title");
 const tracker = new PulseTracker();
 const keys = new Set();
+// Chapter I training prompts; finishing or skipping them once is remembered by the browser.
+const tutorial = new Tutorial((() => {
+  try {
+    return window.localStorage;
+  } catch {
+    return undefined;
+  }
+})());
 
 // The game starts on the live SDK signal. "T" on the title screen starts a sample run on a
 // simulated pulse (hold P to act out panic), so anyone can try the game without the phone.
@@ -125,7 +165,12 @@ const state = {
   mode: "title", // title | calibrate | intro | play | caught | clear | win
   modeTime: 0,
   levelIndex: 0,
-  player: { x: 0, y: 0, heading: 0, facing: 1, moving: false, sneaking: false, stride: 0, vx: 0, vy: 0, camDist: CHASE_DISTANCE },
+  player: {
+    x: 0, y: 0, heading: 0, facingAngle: 0, facingTarget: 0, spriteSector: 0,
+    moving: false, sneaking: false, stride: 0, vx: 0, vy: 0, motion: "idle", motionTime: 0,
+    camDist: CHASE_DISTANCE, camZoom: CHASE_DISTANCE, camRest: CHASE_DISTANCE,
+    camPitch: DEFAULT_PITCH, camPitchTarget: DEFAULT_PITCH, camLead: 0,
+  },
   perspective: "third",
   controlsOpen: false,
   checkpoint: null,
@@ -168,25 +213,85 @@ addEventListener("keydown", (e) => {
   const k = e.key.toLowerCase();
   // The Esc that only released the mouse should not also quit the run.
   if (k === "escape" && performance.now() - pointerReleasedAt < 250) return;
+  // Tab skips the training; keep the browser from moving focus off the game (checked before the skip).
+  if (["arrowup", "arrowdown", "arrowleft", "arrowright", " "].includes(k) || (k === "tab" && tutorial.active)) e.preventDefault();
   if (!e.repeat) onKey(k);
   keys.add(k);
-  if (["arrowup", "arrowdown", "arrowleft", "arrowright", " "].includes(k)) e.preventDefault();
 });
 addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
-addEventListener("blur", () => keys.clear());
+addEventListener("blur", () => {
+  keys.clear();
+  clearMouseTurn();
+});
 
 // Mouse steering: click the game to lock the pointer, then move the mouse to swing the view around Iona.
 // Esc releases the pointer (the browser does that); a second Esc leaves the run as before.
 let mouseTurn = 0;
 let pointerReleasedAt = -Infinity;
-canvas.addEventListener?.("click", () => {
-  if (state.mode === "play" && state.perspective === "third" && !state.controlsOpen) canvas.requestPointerLock?.();
+function clearMouseTurn() {
+  mouseTurn = 0;
+  state.player.camPitchTarget = state.player.camPitch;
+}
+// Tarot pick: hovering a face-up card lights it up (the same focus the arrow keys move), a click picks it.
+function canvasPoint(e) {
+  const rect = e && canvas.getBoundingClientRect?.();
+  if (!rect?.width) return null;
+  return { x: (e.clientX - rect.left) * W / rect.width, y: (e.clientY - rect.top) * H / rect.height };
+}
+function tarotCardAt(point) {
+  if (!point || state.mode !== "clear") return -1;
+  return state.tarotOffer.findIndex((_, index) => {
+    const x = W / 2 + 15 + (index - 1) * 262; // matches the card layout in the tarot screen
+    const focused = index === state.tarotFocus;
+    const half = focused ? 122 : 111;
+    const top = focused ? 135 : 182;
+    const faceUp = cardDeal(index).reveal >= 1;
+    return faceUp && Math.abs(point.x - x) <= half && point.y >= top && point.y <= top + (focused ? 490 : 445);
+  });
+}
+canvas.addEventListener?.("mousemove", (e) => {
+  if (state.mode !== "clear") return;
+  const index = tarotCardAt(canvasPoint(e));
+  if (canvas.style) canvas.style.cursor = index >= 0 ? "pointer" : "";
+  if (index >= 0 && index !== state.tarotFocus) {
+    state.tarotFocus = index;
+    sound.uiMove();
+  }
+});
+canvas.addEventListener?.("click", (e) => {
+  if (state.mode === "clear") {
+    const index = tarotCardAt(canvasPoint(e));
+    if (index >= 0) {
+      if (canvas.style) canvas.style.cursor = "";
+      onKey(String(index + 1));
+    }
+    return;
+  }
+  if (state.mode === "play" && state.perspective === "third" && !state.controlsOpen) {
+    clearMouseTurn();
+    canvas.requestPointerLock?.()?.catch(clearMouseTurn);
+  }
 });
 addEventListener("mousemove", (e) => {
-  if (document.pointerLockElement === canvas && state.mode === "play") mouseTurn += e.movementX * MOUSE_TURN;
+  if (document.pointerLockElement !== canvas || state.mode !== "play") return;
+  mouseTurn += (e.movementX || 0) * MOUSE_TURN;
+  const p = state.player;
+  // Mouse down raises the camera along its orbit and tilts it down onto Iona, and back.
+  const limits = pitchLimits(p.camRest);
+  p.camPitchTarget = clamp(p.camPitchTarget + (e.movementY || 0) * MOUSE_PITCH, limits.min, limits.max);
 });
+canvas.addEventListener?.("wheel", (e) => {
+  if (state.mode !== "play" || state.perspective !== "third" || state.controlsOpen) return;
+  e.preventDefault();
+  const units = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 120 : 1;
+  state.player.camZoom = clamp(state.player.camZoom + e.deltaY * units * 0.075, 78, 156);
+}, { passive: false });
+document.addEventListener?.("pointerlockerror", clearMouseTurn);
 document.addEventListener?.("pointerlockchange", () => {
-  if (document.pointerLockElement !== canvas) pointerReleasedAt = performance.now();
+  if (document.pointerLockElement !== canvas) {
+    clearMouseTurn();
+    pointerReleasedAt = performance.now();
+  }
 });
 
 function onKey(k) {
@@ -235,6 +340,8 @@ function onKey(k) {
         nextLevel();
       }
     }
+  } else if (state.mode === "play" && k === "tab" && tutorial.active) {
+    tutorial.skip();
   } else if (state.mode === "play" && k === "f" && state.charge >= pulseCost()) {
     state.pulseQueued = true;
   } else if (state.mode === "win" && (k === "enter" || k === "r")) {
@@ -275,6 +382,7 @@ function objectiveStep() {
 }
 
 function releasePointer() {
+  clearMouseTurn();
   if (document.pointerLockElement === canvas) document.exitPointerLock?.();
 }
 
@@ -333,6 +441,8 @@ function loadLevel(index) {
   state.escape = 0;
   respawn();
   addEvent(`L${index + 1}`);
+  if (index === 0) tutorial.start();
+  else tutorial.stop();
   setMode("intro");
 }
 
@@ -345,13 +455,19 @@ function respawn() {
   const route = level.path(p, state.hasCore ? level.exit : level.core);
   const next = route.slice(0, 8).filter((n) => level.lineOfSight(p.x, p.y, n.x, n.y)).pop() ?? route[0];
   p.heading = next ? Math.atan2(next.y - p.y, next.x - p.x) : 0;
-  p.facing = 1;
+  p.facingAngle = p.facingTarget = p.heading;
+  p.spriteSector = 0;
   p.moving = false;
   p.sneaking = false;
   p.stride = 0;
+  p.motion = "idle";
+  p.motionTime = 0;
   p.vx = 0;
   p.vy = 0;
-  p.camDist = CHASE_DISTANCE;
+  p.camRest = p.camZoom;
+  p.camDist = chaseDistance(level, p);
+  p.camPitch = p.camPitchTarget = DEFAULT_PITCH;
+  p.camLead = 0;
   state.detection = 0;
   state.pings = [];
   state.pulseQueued = false;
@@ -389,6 +505,28 @@ function pulseCost() {
 
 function addEvent(label) {
   state.events.push({ tMs: performance.now(), label });
+}
+
+function approach(value, target, rate, dt, tolerance) {
+  const gap = target - value;
+  return Math.abs(gap) <= tolerance ? target : value + gap * -Math.expm1(-rate * dt);
+}
+
+function updatePlayerPose(player, dt, hasInput, pivoting) {
+  const current = player.motion;
+  let next = current;
+  if (!hasInput || !player.moving) {
+    if (current !== "idle" && current !== "settle") next = "settle";
+    else if (current === "settle" && player.motionTime >= 0.13) next = "idle";
+  } else if (pivoting) {
+    next = "pivot";
+  } else if (current === "walk" || (current === "start" && player.motionTime >= 0.08)) {
+    next = "walk";
+  } else {
+    next = "start";
+  }
+  player.motion = next;
+  player.motionTime = next === current ? player.motionTime + dt : dt;
 }
 
 // ---------------------------------------------------------------- update
@@ -463,6 +601,7 @@ function update(dt, nowMs) {
 
   // --- player movement. Shift = sneak (slower, smaller heartbeat rings).
   const p = state.player;
+  const headingBefore = p.heading;
   let ix = 0;
   let iy = 0;
   if (keys.has("a")) ix -= 1;
@@ -472,9 +611,10 @@ function update(dt, nowMs) {
   const turn = Number(keys.has("arrowright")) - Number(keys.has("arrowleft"));
   if (state.perspective === "third") {
     // Mouse turning is queued and applied smoothly over a few frames.
-    const mouseStep = Math.abs(mouseTurn) < 1e-4 ? mouseTurn : mouseTurn * Math.min(1, dt * TURN_SMOOTH);
+    const mouseStep = Math.abs(mouseTurn) < 1e-4 ? mouseTurn : mouseTurn * -Math.expm1(-dt * TURN_SMOOTH);
     mouseTurn -= mouseStep;
     p.heading = (p.heading + turn * 2.25 * dt + mouseStep) % (Math.PI * 2);
+    p.camPitch = approach(p.camPitch, p.camPitchTarget, 18, dt, 0.0001);
     const world = toWorldMovement(p.heading, ix, -iy);
     ix = world.x;
     iy = world.y;
@@ -485,25 +625,49 @@ function update(dt, nowMs) {
   }
   const sneaking = keys.has("shift");
   p.sneaking = sneaking;
-  const moving = ix !== 0 || iy !== 0;
-  const len = Math.hypot(ix, iy) || 1;
-  const speed = sneaking ? 85 * (hasTarot("chariot") ? 1.25 : 1) : 150;
+  const inputLength = Math.hypot(ix, iy);
+  const inputHeading = Math.atan2(iy, ix);
+  const turnError = inputLength ? Math.abs(wrapAngle(inputHeading - p.facingAngle)) : 0;
+  const pivoting = turnError > Math.PI / 3;
+  const turnSpeed = 1 - 0.35 * clamp((turnError - Math.PI / 3) / (2 * Math.PI / 3), 0, 1);
+  const walkSpeed = sneaking ? SNEAK_SPEED * (hasTarot("chariot") ? 1.25 : 1) : WALK_SPEED;
+  const targetSpeed = inputLength ? walkSpeed * turnSpeed : 0;
   const oldX = p.x;
   const oldY = p.y;
   if (state.perspective !== "third") mouseTurn = 0;
-  // Speed eases in and out instead of jumping between 0 and full.
-  const ease = Math.min(1, dt * ACCEL);
-  p.vx += ((ix / len) * speed * (moving ? 1 : 0) - p.vx) * ease;
-  p.vy += ((iy / len) * speed * (moving ? 1 : 0) - p.vy) * ease;
-  if (Math.hypot(p.vx, p.vy) < 2 && !moving) p.vx = p.vy = 0;
-  moveWithCollision(p, p.vx * dt, p.vy * dt, dt);
+  // The keyboard picks direction immediately. Only speed carries over from the previous frame.
+  const previousSpeed = Math.hypot(p.vx, p.vy);
+  const speedDelta = targetSpeed - previousSpeed;
+  const rate = speedDelta < 0 ? MOVE_BRAKE : MOVE_ACCEL;
+  const timeToTarget = Math.abs(speedDelta) / rate;
+  const rampTime = Math.min(dt, timeToTarget);
+  const speed = timeToTarget <= dt ? targetSpeed : previousSpeed + Math.sign(speedDelta) * rate * dt;
+  // Integrate the ramp and any remaining time at target speed exactly.
+  const distance = (previousSpeed + speed) * 0.5 * rampTime + speed * (dt - rampTime);
+  const unitX = inputLength ? ix / inputLength : p.vx / (previousSpeed || 1);
+  const unitY = inputLength ? iy / inputLength : p.vy / (previousSpeed || 1);
+  p.vx = unitX * speed;
+  p.vy = unitY * speed;
+  const assisted = moveWithCollision(p, unitX * distance, unitY * distance);
   // Chase camera: pulls in at once when a wall is behind Iona (it never enters a wall),
   // and eases back out afterwards, so turning near walls does not make the view jump.
+  p.camRest = approach(p.camRest, p.camZoom, 8, dt, 0.1);
   const camTarget = chaseDistance(level, p);
-  p.camDist = camTarget < p.camDist ? camTarget : p.camDist + (camTarget - p.camDist) * Math.min(1, dt * 3);
-  p.moving = p.x !== oldX || p.y !== oldY;
-  if (p.x !== oldX) p.facing = Math.sign(p.x - oldX);
-  if (p.moving) p.stride += Math.hypot(p.x - oldX, p.y - oldY) * Math.PI / 32;
+  p.camDist = camTarget < p.camDist ? camTarget : approach(p.camDist, camTarget, 5, dt, 0.1);
+  const dx = p.x - oldX;
+  const dy = p.y - oldY;
+  const travelled = Math.hypot(dx, dy);
+  p.moving = travelled > 8 * dt;
+  const lateral = dy * Math.cos(p.heading) - dx * Math.sin(p.heading);
+  const lead = dt > 0 ? clamp(lateral / (dt * WALK_SPEED), -1, 1) * 0.055 : 0;
+  p.camLead = approach(p.camLead, lead, 8, dt, 0.0002);
+  const stepLength = sneaking ? SNEAK_STEP_LENGTH : WALK_STEP_LENGTH;
+  if (p.moving) p.stride = (p.stride + travelled * Math.PI / stepLength) % (2 * Math.PI);
+  // Natural wall slides face along travel. The opening assist is a brief lateral correction.
+  if (inputLength) p.facingTarget = p.moving && !assisted ? Math.atan2(dy, dx) : inputHeading;
+  p.facingAngle = wrapAngle(rotateTo(p.facingAngle, p.facingTarget, BODY_TURN_SPEED * dt));
+  p.spriteSector = spriteSector(p.facingAngle - p.heading, p.spriteSector);
+  updatePlayerPose(p, dt, inputLength > 0, pivoting);
   const inShadow = level.isShadowAt(p.x, p.y);
 
   // --- calm charge and vanishing.
@@ -542,11 +706,19 @@ function update(dt, nowMs) {
       state.charge = Math.max(0, state.charge - pulseCost());
       state.pings.push(createWave(p, 110, hasTarot("tower") ? 3 : 1.8));
     } else if (!state.invisible) {
-      const motion = moving ? (sneaking ? 0.75 : 1.15) : 0.6;
+      const motion = inputLength ? (sneaking ? 0.75 : 1.15) : 0.6;
       const reach = (45 + 165 * stress) * motion * (hasTarot("moon") ? 0.75 : 1);
       state.pings.push(createWave(p, reach));
     }
   }
+  tutorial.update(dt, {
+    moved: travelled,
+    turned: wrapAngle(p.heading - headingBefore),
+    beat: Boolean(beat),
+    sneakMoving: sneaking && p.moving,
+    invisible: state.invisible,
+    hasCore: state.hasCore,
+  });
 
   // --- scares: hidden guards burst out when you walk past.
   for (const s of state.scares) {
@@ -728,8 +900,7 @@ function gameStress(nowMs = performance.now()) {
 // --- Movement physics, built on the open-source "collisions" library (MIT, vendored in
 // public/vendor/collisions). Every wall tile is a box, the player is a circle, and the
 // library's overlap vector pushes the circle back out, so it slides along walls and
-// round corners. Two small assists sit on top: a nudge round a corner you hit almost
-// head-on, and a gentle pull towards the middle of one-tile corridors.
+// round corners. A nudge helps when you hit the edge of an opening almost head-on.
 let physics = null;
 
 function physicsFor(lvl) {
@@ -767,10 +938,10 @@ function resolveWalls(phys, x, y) {
   return { x: body.x, y: body.y };
 }
 
-function moveWithCollision(p, dx, dy, dt = 1 / 60) {
-  const phys = physicsFor(level);
+function moveWithCollision(p, dx, dy) {
   const want = Math.hypot(dx, dy);
-  if (!want) return;
+  if (!want) return false;
+  const phys = physicsFor(level);
   // Sub-steps keep a fast step from skipping through a wall corner.
   const steps = Math.max(1, Math.ceil(want / 4));
   let x = p.x;
@@ -784,8 +955,8 @@ function moveWithCollision(p, dx, dy, dt = 1 / 60) {
     const ux = dx / want;
     const uy = dy / want;
     const probe = TILE * 0.6;
-    for (const side of [1, -1]) {
-      for (const off of [6, 10, 14]) {
+    for (const off of [6, 10, 14]) {
+      for (const side of [1, -1]) {
         const sx = -uy * side * off;
         const sy = ux * side * off;
         if (!level.isWallAt(p.x + sx + ux * probe, p.y + sy + uy * probe) &&
@@ -794,23 +965,15 @@ function moveWithCollision(p, dx, dy, dt = 1 / 60) {
           ({ x, y } = resolveWalls(phys, p.x - uy * side * nudge, p.y + ux * side * nudge));
           p.x = x;
           p.y = y;
-          return;
+          return true;
         }
       }
     }
   }
 
-  // Corridor centring: in a one-tile corridor, ease towards its middle line.
-  const tx = Math.floor(x / TILE);
-  const ty = Math.floor(y / TILE);
-  const pull = Math.min(1, dt * 2.5);
-  if (Math.abs(dx) > Math.abs(dy) && level.isWallTile(tx, ty - 1) && level.isWallTile(tx, ty + 1)) {
-    ({ x, y } = resolveWalls(phys, x, y + ((ty + 0.5) * TILE - y) * pull));
-  } else if (Math.abs(dy) > Math.abs(dx) && level.isWallTile(tx - 1, ty) && level.isWallTile(tx + 1, ty)) {
-    ({ x, y } = resolveWalls(phys, x + ((tx + 0.5) * TILE - x) * pull, y));
-  }
   p.x = x;
   p.y = y;
+  return false;
 }
 
 // ---------------------------------------------------------------- scoring
@@ -910,7 +1073,10 @@ function draw(nowMs) {
 /** Where Iona is on the canvas, for effects that burst from her. */
 function playerScreen() {
   const p = state.player;
-  if (state.perspective === "third") return { x: W / 2, y: H - 110 };
+  if (state.perspective === "third") {
+    const { x, groundY } = playerFraming(getChaseCamera(level, p), W, VIEW_H);
+    return { x, y: groundY + HUD_H };
+  }
   return { x: p.x, y: HUD_H + p.y * VIEW_H / WORLD_H };
 }
 
@@ -933,7 +1099,7 @@ function drawScene(nowMs) {
     drawPings();
     drawPlayer();
   } else if (state.mode === "title") {
-    drawTitleBackdrop(ctx, W, H, nowMs, keyArt, { bpm: tracker.smoothed || 72 });
+    drawTitleBackdrop(ctx, W, H, keyArt);
   } else {
     ctx.scale(1, VIEW_H / WORLD_H);
     ctx.drawImage(terrain, 0, 0);
@@ -950,14 +1116,15 @@ function drawScene(nowMs) {
     ctx.fillStyle = `rgba(244,63,94,${a})`;
     ctx.fillRect(0, 0, W, H);
   }
-  drawVignette(nowMs);
+  if (state.mode !== "title") drawVignette(nowMs);
 
-  if (state.mode === "title") centered(() => drawTitle(nowMs), false); // the key art has its own shading
+  if (state.mode === "title") drawTitle();
   else if (state.mode === "calibrate") centered(() => drawCalibration());
   else if (state.mode !== "intro") drawHud(nowMs);
   if (isSample() && (state.mode === "play" || state.mode === "intro") && !state.controlsOpen) drawSampleChip();
   if (state.mode === "intro") drawIntro();
   if (state.mode === "caught") drawBanner(state.caughtReason, "Back to the last checkpoint. Breathe.", COLORS.alert);
+  if (state.mode === "play" && tutorial.active && !state.controlsOpen) drawTutorial();
   if (state.mode === "play" && state.respawnGrace > 0 && !state.controlsOpen) {
     text(`UNSEEN ${state.respawnGrace.toFixed(1)} s · slip away`, W / 2, H - 120,
       { size: 18, bold: true, align: "center", color: COLORS.text });
@@ -982,7 +1149,7 @@ function drawWaypoint(target, color, label, horizon) {
   let x;
   let pinned = false;
   if (z > 1) {
-    x = W / 2 + (side / z / VIEW_HALF_TAN) * (W / 2);
+    x = W * cam.center + (side / z / VIEW_HALF_TAN) * (W / 2);
   } else {
     x = side >= 0 ? W : 0;
   }
@@ -1051,7 +1218,10 @@ function drawThirdPersonScene() {
     if (!it.taken) objects.push({ ...it, kind: "intel", color: COLORS.intel });
   }
   const objective = state.hasCore ? level.exit : level.core;
-  objects.push({ ...objective, kind: "objective", color: state.hasCore ? COLORS.exit : COLORS.core });
+  objects.push({
+    ...objective, kind: "objective", prop: state.hasCore ? "exit" : "core",
+    color: state.hasCore ? COLORS.exit : COLORS.core,
+  });
 
   const horizon = drawThirdPerson(ctx, level, state.player, objects, W, VIEW_H, viewArt, state.invisible);
   const mapX = W - 213;
@@ -1073,7 +1243,7 @@ function drawThirdPersonScene() {
   ctx.strokeStyle = state.invisible ? COLORS.calm : state.pulseQueued ? COLORS.core : COLORS.player;
   ctx.lineWidth = 1.5;
   ctx.beginPath();
-  ctx.arc(W / 2, horizon, 5 + beatGlow * 5, 0, Math.PI * 2);
+  ctx.arc(W * (0.5 - state.player.camLead), horizon, 5 + beatGlow * 5, 0, Math.PI * 2);
   ctx.stroke();
   ctx.restore();
 }
@@ -1246,7 +1416,6 @@ function drawPlayer() {
   const stress = gameStress();
   const calm = stress < CALM && tracker.staleness(performance.now()) <= 8;
   const col = calm || state.invisible ? COLORS.calm : COLORS.player;
-  const step = p.moving ? Math.sin(p.stride) * 2.4 : 0;
   ctx.save();
   ctx.translate(p.x, p.y);
   if (state.invisible) {
@@ -1264,43 +1433,12 @@ function drawPlayer() {
   ctx.beginPath();
   ctx.ellipse(0, 8, 11, 4, 0, 0, Math.PI * 2);
   ctx.fill();
-  ctx.scale(p.facing, 1);
-  ctx.strokeStyle = "#292526";
-  ctx.lineWidth = 3.4;
-  ctx.lineCap = "round";
-  ctx.beginPath();
-  ctx.moveTo(-4, 4);
-  ctx.lineTo(-4 - step, 12);
-  ctx.moveTo(4, 4);
-  ctx.lineTo(4 + step, 12);
-  ctx.stroke();
-  ctx.fillStyle = "#688876";
-  ctx.beginPath();
-  ctx.moveTo(-7, -7);
-  ctx.quadraticCurveTo(1, -13, 7, -6);
-  ctx.lineTo(10, 6);
-  ctx.quadraticCurveTo(-1, 13, -10 - step * 0.5, 8);
-  ctx.closePath();
-  ctx.fill();
-  ctx.strokeStyle = "#243f37";
-  ctx.lineWidth = 1.4;
-  ctx.stroke();
-  ctx.strokeStyle = "#e9dcbd";
-  ctx.beginPath();
-  ctx.moveTo(4, -8);
-  ctx.lineTo(-3, 7);
-  ctx.stroke();
-  ctx.fillStyle = "#493d39";
-  ctx.beginPath();
-  ctx.ellipse(1, -12, 6, 7, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = "#eed5b5";
-  ctx.beginPath();
-  ctx.ellipse(3, -11, 4, 4.5, 0, 0, Math.PI * 2);
-  ctx.fill();
+  // The map is north-up, so its sprite view looks north regardless of the chase camera.
+  const sprite = playerSpriteFrame(p, viewArt, spriteSector(p.facingAngle + Math.PI / 2));
+  if (sprite.image.naturalWidth) drawPlayerSprite(ctx, sprite, 0, 10, 32);
   ctx.fillStyle = col;
   ctx.beginPath();
-  ctx.arc(3, -4, 2 + Math.exp(-state.heartPhase * 14), 0, Math.PI * 2);
+  ctx.arc(0, -4, 2 + Math.exp(-state.heartPhase * 14), 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 }
@@ -1331,7 +1469,7 @@ function drawVignette(nowMs = performance.now()) {
   const stress = playing ? gameStress() : 0;
   const g = ctx.createRadialGradient(W / 2, H / 2, H * 0.4, W / 2, H / 2, H * 0.88);
   g.addColorStop(0, "rgba(0,0,0,0)");
-  g.addColorStop(1, `rgba(0,0,0,${inGame ? 0.42 : state.mode === "title" ? 0.3 : 0.55})`);
+  g.addColorStop(1, `rgba(0,0,0,${inGame ? 0.42 : 0.55})`);
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, W, H);
   if (inGame) {
@@ -1592,7 +1730,7 @@ function drawHud(nowMs) {
   } else if (state.mode === "play" && level.isShadowAt(state.player.x, state.player.y)) {
     msg = "IN COVER";
     col = COLORS.calm;
-  } else if (state.mode === "play" && state.levelIndex === 0 &&
+  } else if (state.mode === "play" && state.levelIndex === 0 && !tutorial.active &&
     Math.hypot(state.player.x - level.start.x, state.player.y - level.start.y) < 100) {
     msg = "Walk, sneak, stop: watch the ring shrink.";
     col = COLORS.calm;
@@ -1730,7 +1868,29 @@ function drawObjectiveSteps(cx, y, maxWidth) {
   ctx.restore();
 }
 
-/** Reminder for sample runs: the one key that shows off the whole mechanic. */
+/** Chapter I training card, bottom centre: step count, what to do, its keys, a progress line. */
+function drawTutorial() {
+  const step = tutorial.step;
+  if (!step) return;
+  const w = 600;
+  const h = 76;
+  const x = W / 2 - w / 2;
+  const y = H - 108;
+  const cleared = tutorial.cleared > 0;
+  panel(x, y, w, h, 0.9);
+  text(`TRAINING ${tutorial.index + 1}/${tutorial.steps.length}`, x + 18, y + 22, { size: 11, bold: true, color: GOLD });
+  text(cleared ? `✓ ${step.title}` : step.title, x + 18 + 96, y + 22, { size: 15, bold: true, serif: true, color: cleared ? COLORS.calm : GOLD_LIGHT });
+  let kx = x + w - 18;
+  for (const key of [...(step.keys ?? [])].reverse()) {
+    kx -= keyCapWidth(key);
+    keyCap(key, kx, y + 7);
+    kx -= 6;
+  }
+  text(step.detail, x + 18, y + 47, { size: 13, color: "#e7dcc4", maxWidth: w - 36 });
+  meter(x + 18, y + 58, w - 120, 5, tutorial.fraction, COLORS.calm);
+  text("TAB skip", x + w - 18, y + 65, { size: 11, bold: true, align: "right", color: "#b4bfaa" });
+}
+
 /** Reminder for sample runs: the one key that shows off the whole mechanic. */
 function drawSampleChip() {
   const label = mock.panicking ? "PANIC · let go of P to calm down" : "SAMPLE RUN · hold P to act out panic";
@@ -1786,80 +1946,36 @@ function bar(x, y, w, h, v, color) {
   ctx.fillRect(x, y, w * clamp(v, 0, 1), h);
 }
 
-function drawTitle(nowMs) {
-  const beat = Math.pow(Math.max(0, Math.sin((nowMs / 1000) * 1.2 * Math.PI * 2)), 8);
+function drawTitle() {
   const x = 110;
-  ctx.save();
-  enterScreen();
-  // logo
-  ctx.save();
-  ctx.shadowColor = COLORS.player;
-  ctx.shadowBlur = 26 + 30 * beat;
-  ctx.fillStyle = COLORS.player;
-  drawHeart(x + 22, 128, 22 * (1 + 0.15 * beat));
-  ctx.restore();
-  text("A ROMAN HEIST FOR YOUR REAL PULSE", x + 58, 136, { size: 13, bold: true, color: GOLD });
-  ctx.save();
-  ctx.shadowColor = "rgba(0,0,0,0.85)";
-  ctx.shadowBlur = 18;
-  ctx.shadowOffsetY = 4;
+  const by = 454;
+  const bw = 300;
+  const hasLivePulse = !live.serverMissing && !isSample() && live.phoneAlive();
+
   text("HEARTBEAT", x - 4, 230, { size: 84, bold: true, serif: true, color: GOLD_LIGHT });
   text("STEALTH", x - 2, 312, { size: 84, bold: true, serif: true, color: "#e9cf94" });
-  ctx.restore();
-  ctx.fillStyle = GOLD;
-  ctx.fillRect(x, 334, 340, 2);
-  text("The guards can't hear your footsteps.", x, 372, { size: 20, serif: true, color: "#efe4cc" });
-  text("They can hear your heart.", x, 400, { size: 20, serif: true, italic: true, color: COLORS.player });
+  text("The guards can hear your heart.", x, 376, { size: 22, serif: true, color: "#efe4cc" });
 
-  // primary action as a gold button
-  const noCamera = live.serverMissing || isSample() || !live.phoneAlive();
-  const label = noCamera ? "PLAY" : "CALIBRATE & PLAY";
-  const bw = 300;
-  const by = 438;
-  const glow = 0.5 + 0.5 * Math.sin(nowMs / 380);
   ctx.save();
-  ctx.shadowColor = `rgba(244,214,150,${0.35 + 0.35 * glow})`;
-  ctx.shadowBlur = 18 + 10 * glow;
-  const fill = ctx.createLinearGradient(x, by, x, by + 54);
-  fill.addColorStop(0, "#f1d796");
-  fill.addColorStop(1, "#b98b45");
-  ctx.fillStyle = fill;
-  roundRect(x, by, bw, 54, 8);
+  ctx.fillStyle = "#dcc18a";
+  roundRect(x, by, bw, 54, 6);
   ctx.fill();
   ctx.restore();
-  ctx.strokeStyle = "#fff3cf";
-  ctx.lineWidth = 1;
-  roundRect(x + 3, by + 3, bw - 6, 48, 6);
-  ctx.stroke();
-  text(label, x + 24, by + 35, { size: 22, bold: true, serif: true, color: "#2a1a0c" });
-  keyCap("ENTER", x + bw - 82, by + 16);
-  text(noCamera ? "No camera on: a sample pulse stands in. Hold P in game to act out panic."
-    : "No camera? Press T for a sample run. Hold P in game to act out panic.", x, by + 82, { size: 13, color: "#d8b4fe" });
+  text(hasLivePulse ? "CALIBRATE & PLAY" : "PLAY", x + 22, by + 34,
+    { size: 21, bold: true, serif: true, color: "#2a1a0c" });
+  keyCap("ENTER", x + bw - 76, by + 16);
 
-  // how it plays, in four lines
-  const rows = [
-    ["♥", "Guards investigate when a heartbeat ring reaches them. Faster, tenser heart: bigger rings.", COLORS.player],
-    ["◆", "Stay calm to charge SHADOW, hold SPACE to vanish.", COLORS.calm],
-    ["◆", "Tap F to stun guards on your next beat.", COLORS.core],
-    ["◇", "Pick a tarot upgrade after each of the first two sites.", "#d8b4fe"],
-  ];
-  rows.forEach(([icon, line, color], i) => {
-    const y = 572 + i * 26;
-    text(icon, x + 6, y, { size: 15, bold: true, align: "center", color });
-    text(line, x + 24, y, { size: 14, color: "#e7dcc4", maxWidth: 520 });
-  });
-  text("Setup: laptop camera (or phone) ~1 m away, face AND chest in view, even light.", x, 690, { size: 12, color: "#a8b5aa" });
+  if (hasLivePulse) {
+    keyLineLeft([{ key: "T" }, { text: "SAMPLE RUN" }], x, by + 87);
+    text("Keep your face and chest in view of the camera.", x, by + 115, { size: 13, color: "#d6dfd5" });
+  } else {
+    text("Sample pulse available without a camera.", x, by + 87, { size: 13, color: "#d6dfd5" });
+  }
 
-  // footer
   drawSignalBadge(x, 738);
-  const bpm = tracker.smoothed;
-  const best = loadBest();
-  text(`${bpm ? `pulse ${Math.round(bpm)} bpm` : "no pulse yet"}${best ? `   ·   best calm score ${best}` : ""}`, x + 330, 738,
-    { size: 13, color: COLORS.calm });
-  keyLineLeft([{ key: "N" }, { text: "MUTE" }, { text: "·" }, { key: "M" }, { text: "SAMPLE PULSE WITHOUT STARTING" }], x, 772);
+  keyLineLeft([{ key: "N" }, { text: "MUTE" }, { text: "·" }, { key: "M" }, { text: "PREVIEW SAMPLE PULSE" }], x, 772);
   text("Entertainment and wellness only. Not a medical device. Camera video never leaves the SDK.", W - 40, H - 22,
     { size: 11, align: "right", color: "#8a978d" });
-  ctx.restore();
 }
 
 function drawCalibration() {
@@ -2380,6 +2496,7 @@ window.__hb = {
   get objectiveStep() {
     return objectiveStep();
   },
+  tutorial,
   press: onKey,
   loadLevel,
   step(seconds, dt = 1 / 30) {

@@ -12,6 +12,18 @@ test("the tarot and field illustrations are shipped with the game", async () => 
     const image = await readFile(new URL(`../public/assets/${name}`, import.meta.url));
     assert.equal(image.toString("ascii", 1, 4), "PNG");
   }
+  for (const [name, width, height] of [
+    ["iona-directions.webp", 1440, 960], ["iona-direction-gaits.webp", 960, 1280], ["iona-rear-quarter.webp", 720, 640],
+    ["iona-walk-front.webp", 1920, 960], ["iona-walk-rear.webp", 1920, 640],
+    ["iona-night-walk-rear.webp", 2176, 724],
+    ["iona-sneak-front.webp", 1920, 960], ["iona-sneak-rear.webp", 2176, 724],
+  ]) {
+    const image = await readFile(new URL(`../public/assets/${name}`, import.meta.url));
+    assert.equal(image.toString("ascii", 8, 16), "WEBPVP8L");
+    const dimensions = image.readUInt32LE(21); // VP8L packs width−1, height−1 and alpha flag.
+    assert.deepEqual([(dimensions & 0x3fff) + 1, ((dimensions >>> 14) & 0x3fff) + 1], [width, height]);
+    assert.ok(dimensions & (1 << 28), "the sprite atlas has transparency");
+  }
   const tileWidth = atlas.readUInt32BE(16) / 3;
   const tileHeight = atlas.readUInt32BE(20) / 2;
   assert.ok(Math.abs(tileWidth - tileHeight) <= 1, "the atlas has six square cells within a pixel of rounding");
@@ -32,7 +44,14 @@ test("a queued attack plays on the wave's beat, renders a stunned guard, and lea
   }, {
     get(target, key) { return target[key] ?? (() => {}); },
   });
-  const canvas = { getContext: () => context };
+  const canvasEvents = {};
+  const canvas = {
+    getContext: () => context,
+    style: {},
+    addEventListener(type, fn) { canvasEvents[type] = fn; },
+    // Shown at half size on the page, so mouse positions must be scaled back up.
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 640, height: 422 }),
+  };
   const browser = {};
   t.mock.method(Sound.prototype, "heartbeat", () => {});
   Object.assign(globalThis, {
@@ -54,14 +73,17 @@ test("a queued attack plays on the wave's beat, renders a stunned guard, and lea
   loadLevel(0);
   press("enter");
   step(0.02);
+  const { tutorial } = browser.__hb;
+  assert.equal(tutorial.step?.id, "move", "chapter I opens with the training prompts");
   assert.ok(!stageDraws.some(([image]) => image.src?.endsWith("/assets/iona-field.png")),
     "the gameplay view does not repeat Iona in a footer portrait");
   assert.equal(state.perspective, "third");
   assert.ok(!stageDraws.some(([image]) => image.src?.endsWith("/assets/view-iona.png")),
     "the static column portrait does not appear during gameplay");
-  assert.ok(artDraws.some(([image]) => image.src?.endsWith("/assets/iona-idle.png")),
+  const isRearWalk = ([image]) => image.src?.endsWith("/assets/iona-night-walk-rear.webp");
+  assert.ok(artDraws.some((draw) => isRearWalk(draw) && draw[1] === 0),
     "the chase camera shows Iona's standing back pose");
-  assert.ok(artDraws.some(([image]) => image.src?.endsWith("/assets/view-textures.png")),
+  assert.ok([...artDraws, ...stageDraws].some(([image]) => image.src?.endsWith("/assets/roman-night-materials.webp")),
     "the raycast corridor uses the painted material atlas");
   const playTime = state.cur.time;
   press("h");
@@ -81,21 +103,34 @@ test("a queued attack plays on the wave's beat, renders a stunned guard, and lea
   assert.equal(state.player.x, 60, "turning does not move Iona");
   keys.add("w");
   step(0.11);
-  const walk = artDraws.filter(([image]) => image.src?.endsWith("/assets/iona-gaits.png")).at(-1);
-  assert.ok(state.player.x > 60 && walk && walk[2] === 0, "walking moves Iona and selects a walking frame");
-  step(0.21);
-  const nextFrame = artDraws.filter(([image]) => image.src?.endsWith("/assets/iona-gaits.png")).at(-1);
+  const walk = artDraws.findLast(isRearWalk);
+  assert.ok(state.player.x > 60 && walk && walk[1] >= walk[3] * 2 && walk[2] === 0, "walking moves Iona and selects a walking frame");
+  step(0.14);
+  const nextFrame = artDraws.findLast(isRearWalk);
   assert.notEqual(nextFrame[1], walk[1], "movement advances the gait animation");
   keys.add("shift");
   step(0.07);
-  assert.ok(artDraws.filter(([image]) => image.src?.endsWith("/assets/iona-gaits.png")).at(-1)[2] > 0,
-    "sneaking uses its own animation row");
+  const sneak = artDraws.at(-1);
+  assert.match(sneak[0].src, /\/assets\/iona-sneak-rear\.webp$/);
+  assert.ok(sneak[1] >= sneak[3] * 2 && sneak[2] === 0, "sneaking uses the rear cycle");
   keys.delete("w");
   keys.delete("shift");
   step(0.4); // speed eases out over a moment before she stands still
-  assert.ok(artDraws.at(-1)[0].src.endsWith("/assets/iona-idle.png"));
+  assert.ok(isRearWalk(artDraws.at(-1)));
+  assert.equal(artDraws.at(-1)[1], 0);
+  state.player.facingAngle = state.player.facingTarget = state.player.heading + Math.PI / 2;
+  step(0.02);
+  const profile = artDraws.at(-1);
+  assert.ok(profile[0].src.endsWith("/assets/iona-walk-front.webp"), "the chase renderer shows the new profile");
+  assert.equal(profile[1], 0, "standing uses the idle column");
+  assert.equal(profile[2], profile[4], "right-facing profile uses the second row");
   press("v");
   assert.equal(state.perspective, "overhead");
+  Object.assign(state.player, { facingAngle: Math.PI / 2, facingTarget: Math.PI / 2 });
+  step(0.02);
+  const south = artDraws.at(-1);
+  assert.match(south[0].src, /\/assets\/iona-walk-front\.webp$/);
+  assert.equal(south[2], 0, "the overhead character uses the front row when facing south");
   artDraws.length = 0;
   Object.assign(state.player, browser.__hb.level.start);
   state.charge = 0.5;
@@ -151,11 +186,20 @@ test("a queued attack plays on the wave's beat, renders a stunned guard, and lea
   const chosen = state.tarotOffer[2];
   step(7, 0.1);
   assert.equal(state.mode, "clear");
+  // Hovering a card lights it up; the arrow keys keep working from there; a click picks.
+  const cardPoint = (index) => ({ clientX: (1280 / 2 + 15 + (index - 1) * 262) / 2, clientY: 200 });
+  canvasEvents.mousemove(cardPoint(0));
+  assert.equal(state.tarotFocus, 0);
+  assert.equal(canvas.style.cursor, "pointer");
+  canvasEvents.mousemove({ clientX: 5, clientY: 5 });
+  assert.equal(state.tarotFocus, 0, "leaving the cards keeps the last focus");
+  press("arrowright");
   press("arrowright");
   assert.equal(state.tarotFocus, 2);
-  press("enter");
+  canvasEvents.click(cardPoint(2));
   assert.equal(state.levelIndex, 1);
   assert.deepEqual(state.tarot, [chosen]);
+  assert.equal(tutorial.active, false, "the training stays in chapter I");
 
   press("enter");
   state.guards = [];

@@ -149,20 +149,23 @@ lamps, sit fairly still. The first pulse value takes about 12 seconds.
 
 ## Controls
 
-`WASD` moves relative to your view · click the game, then move the **mouse** (or `←` / `→`) to swing the view around Iona: she stays in the centre and the camera orbits her ·
+`WASD` moves relative to your view · click the game, then move the **mouse** to orbit and look up or down ·
+`←` / `→` turn the view with the keyboard · scroll to adjust the third-person camera distance ·
 `V` toggles overhead view ·
 `Shift` sneak · `Space` vanish · `F` pulse attack · `1`–`3` choose tarot · `N` mute · `Esc` back to title.
 Sample run only: hold `P` to act out panic.
 
-Movement uses the open-source [`collisions`](https://github.com/Sinova/Collisions) library (MIT,
-vendored in `game/public/vendor/collisions`): Iona has a round body that slides along walls and round
-corners. On top of it, a blocked step near a corner nudges her round it, one-tile corridors gently
-pull her to the middle, and walking straight on within 30° of a corridor eases the camera onto it.
+Direction follows your input immediately, with a short acceleration and a quicker stop on release.
+In open space, acceleration and braking cover the same distance across frame rates.
+Diagonal input uses the same top speed as a single key. Iona's round body slides along walls using
+the MIT-licensed [`collisions`](https://github.com/Sinova/Collisions) library vendored in
+`game/public/vendor/collisions`. A small corner assist helps when you catch the edge of an opening.
 Press `H` to pause and show controls, then `H` or `Esc` to resume.
 
-The third-person scene combines hand-painted Roman surfaces, Iona's animated back-facing sprites,
-and depth-tested patrol sprites. The local minimap shows nearby routes, objective markers, and
-spreading heartbeat waves. It marks guards only while they are in view. Footstep cues warn when
+Iona turns toward her travel direction and keeps that facing when she stops. Both views use eight
+directions with separate walk and sneak step lengths. The regular walk uses a six-pose stride with
+a distinct preparation pose and a short planted stop. The local minimap shows nearby routes, objective
+markers, and spreading heartbeat waves. It marks guards only while they are in view. Footstep cues warn when
 nearby patrols are moving ahead, behind, or on both sides of your position.
 
 ## Roman sites
@@ -203,6 +206,7 @@ Tests: `cd game && npm test`.
 - [Presage SmartSpectra SDK](https://github.com/Presage-Security/SmartSpectra) (proprietary, used under the Presage terms).
 - [`ws`](https://github.com/websockets/ws) WebSocket library (MIT).
 - [`collisions`](https://github.com/Sinova/Collisions) 2D collision library by Sinova (MIT), vendored with its licence.
+- [Phaser 3.90.0 `Angle.RotateTo`](https://github.com/phaserjs/phaser/blob/v3.90.0/src/math/angle/RotateTo.js) (MIT), adapted as an ES module for Iona's turns.
 - Code written with AI assistance. The tarot illustrations were generated for this game.
 
 ## License
