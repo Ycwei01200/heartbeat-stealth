@@ -1,0 +1,17 @@
+{
+  "name": "heartbeat-stealth",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A stealth game where your real heart rate (measured by the Presage SmartSpectra SDK on an Android phone) decides whether the guards notice you.",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

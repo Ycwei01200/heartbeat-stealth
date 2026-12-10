@@ -1,0 +1,22 @@
+# Secrets: the Presage API key lives in local.properties or .env. Never commit them.
+local.properties
+.env
+*.keystore
+*.jks
+
+# Gradle / Android build output
+.gradle/
+build/
+captures/
+build-log.txt
+.externalNativeBuild/
+.cxx/
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+
+# Node
+node_modules/
+.kotlin/

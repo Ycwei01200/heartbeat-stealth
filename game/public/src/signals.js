@@ -1,0 +1,208 @@
+// Signal sources and smoothing.
+//
+// Every source (live SDK via the phone, or the keyboard mock used during development)
+// feeds the same PulseTracker, so the game code never knows which one is active.
+// The demo build uses LiveSignal; MockSignal exists so the game can be worked on
+// without sitting in front of the camera, and is clearly labelled MOCK on screen.
+
+/**
+ * Turns noisy, irregular pulse readings into a steady "stress" value.
+ *  - rejects readings with low SDK confidence (when the SDK provides one)
+ *  - median of the last few readings (kills single outliers)
+ *  - exponential smoothing over time (readings arrive at an irregular rate)
+ *  - baseline = average of readings collected during calibration
+ */
+export class PulseTracker {
+  constructor({ minConfidence = 0.0, medianWindow = 5, smoothingSeconds = 2.5 } = {}) {
+    this.minConfidence = minConfidence;
+    this.medianWindow = medianWindow;
+    this.smoothingSeconds = smoothingSeconds;
+    this.reset();
+  }
+
+  reset() {
+    this.recent = [];
+    this.smoothed = null;
+    this.lastRaw = null;
+    this.lastConfidence = null;
+    this.lastUpdateMs = null;
+    this.baseline = null;
+    this.calibrationSamples = null;
+    this.history = []; // { tMs, raw, smoothed }
+    this.breathingRpm = null;
+  }
+
+  /** Adds one SDK reading. Returns true if it was accepted. */
+  push(bpm, confidence, nowMs) {
+    if (!Number.isFinite(bpm) || bpm < 30 || bpm > 220) return false;
+    if (confidence != null && confidence < this.minConfidence) return false;
+
+    this.lastRaw = bpm;
+    this.lastConfidence = confidence;
+    this.recent.push(bpm);
+    if (this.recent.length > this.medianWindow) this.recent.shift();
+    const med = median(this.recent);
+
+    if (this.smoothed == null) {
+      this.smoothed = med;
+    } else {
+      const dt = Math.max(0.05, (nowMs - this.lastUpdateMs) / 1000);
+      const alpha = 1 - Math.exp(-dt / this.smoothingSeconds);
+      this.smoothed += alpha * (med - this.smoothed);
+    }
+    this.lastUpdateMs = nowMs;
+    this.history.push({ tMs: nowMs, raw: bpm, smoothed: this.smoothed });
+    if (this.calibrationSamples) this.calibrationSamples.push(med);
+    return true;
+  }
+
+  beginCalibration() {
+    this.recent = []; // only readings taken during calibration count towards the baseline
+    this.calibrationSamples = [];
+  }
+
+  /** Ends calibration. Uses the median of the collected values so a cough or a glance away barely matters. */
+  endCalibration() {
+    const s = this.calibrationSamples || [];
+    this.calibrationSamples = null;
+    if (s.length >= 3) this.baseline = median(s);
+    else if (this.smoothed != null) this.baseline = this.smoothed;
+    return this.baseline;
+  }
+
+  get calibrationCount() {
+    return this.calibrationSamples ? this.calibrationSamples.length : 0;
+  }
+
+  /** Seconds since the last accepted reading (Infinity if none). */
+  staleness(nowMs) {
+    return this.lastUpdateMs == null ? Infinity : (nowMs - this.lastUpdateMs) / 1000;
+  }
+
+  /** Beats per minute above baseline (can be negative). */
+  get delta() {
+    if (this.smoothed == null || this.baseline == null) return 0;
+    return this.smoothed - this.baseline;
+  }
+
+  /**
+   * Stress in 0..1. 0 = at or below your own baseline, 1 = 25+ bpm above it.
+   * The scale is relative to the player, so a naturally fast heart is not punished.
+   */
+  get stress() {
+    return clamp(this.delta / 25, 0, 1);
+  }
+}
+
+/** Live readings from the Android phone, forwarded by server.js over a WebSocket. */
+export class LiveSignal {
+  constructor(tracker) {
+    this.tracker = tracker;
+    this.kind = "LIVE SDK";
+    this.active = true; // false while the keyboard mock is selected, so the two never mix
+    this.connected = false;
+    this.phoneStatus = "";
+    this.phoneHint = "";
+    this.lastMessageMs = -Infinity;
+    this.listeners = [];
+    this.connect();
+  }
+
+  connect() {
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    this.ws = new WebSocket(`${proto}://${location.host}/ws`);
+    this.ws.onopen = () => (this.connected = true);
+    this.ws.onclose = () => {
+      this.connected = false;
+      setTimeout(() => this.connect(), 1000);
+    };
+    this.ws.onmessage = (ev) => {
+      let m;
+      try {
+        m = JSON.parse(ev.data);
+      } catch {
+        return;
+      }
+      this.lastMessageMs = performance.now();
+      if (!this.active) return;
+      if (m.type === "pulse") {
+        const ok = this.tracker.push(m.bpm, m.confidence, performance.now());
+        if (ok) this.listeners.forEach((fn) => fn(m));
+      } else if (m.type === "breathing") {
+        this.tracker.breathingRpm = m.rpm;
+      } else if (m.type === "status") {
+        this.phoneStatus = m.status;
+        this.phoneHint = m.hint;
+      }
+    };
+  }
+
+  onPulse(fn) {
+    this.listeners.push(fn);
+  }
+
+  /** True if the phone has sent anything in the last few seconds. */
+  phoneAlive() {
+    return performance.now() - this.lastMessageMs < 4000;
+  }
+
+  update() {}
+}
+
+/**
+ * Development-only stand-in for the SDK (keys: "]" raise, "[" lower, "\\" reset).
+ * Produces readings about once a second with a little noise, like the real SDK.
+ */
+export class MockSignal {
+  constructor(tracker, { restingBpm = 72 } = {}) {
+    this.tracker = tracker;
+    this.kind = "MOCK (keyboard)";
+    this.connected = true;
+    this.target = restingBpm;
+    this.current = restingBpm;
+    this.nextReadingMs = 0;
+    this.listeners = [];
+    this.keys = new Set();
+    addEventListener("keydown", (e) => this.keys.add(e.key));
+    addEventListener("keyup", (e) => this.keys.delete(e.key));
+    this.restingBpm = restingBpm;
+  }
+
+  onPulse(fn) {
+    this.listeners.push(fn);
+  }
+
+  phoneAlive() {
+    return true;
+  }
+
+  /** "]" raises the heart rate, "[" lowers it, "\" snaps back to resting. */
+  update(dt, nowMs) {
+    if (this.keys.has("]")) this.target = Math.min(150, this.target + 30 * dt);
+    if (this.keys.has("[")) this.target = Math.max(50, this.target - 30 * dt);
+    if (this.keys.has("\\")) this.target = this.restingBpm;
+    this.current += (this.target - this.current) * Math.min(1, dt * 0.8);
+    if (nowMs >= this.nextReadingMs) {
+      this.nextReadingMs = nowMs + 800 + Math.random() * 600;
+      const bpm = this.current + (Math.random() - 0.5) * 4;
+      if (this.tracker.push(bpm, 0.9, nowMs)) this.listeners.forEach((fn) => fn({ bpm, confidence: 0.9 }));
+    }
+  }
+
+  /** Called by the jump-scare so the mock reacts like a startled player would. */
+  startle() {
+    this.target = Math.min(150, this.target + 22);
+    setTimeout(() => (this.target = Math.max(this.restingBpm, this.target - 18)), 6000);
+  }
+}
+
+export function median(values) {
+  const s = [...values].sort((a, b) => a - b);
+  const n = s.length;
+  if (n === 0) return NaN;
+  return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2;
+}
+
+export function clamp(v, lo, hi) {
+  return Math.max(lo, Math.min(hi, v));
+}

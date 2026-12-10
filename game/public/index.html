@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Heartbeat Stealth</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #04060c; overflow: hidden; }
+    body { display: flex; align-items: center; justify-content: center; }
+    canvas {
+      width: min(100vw, calc(100vh * 1280 / 844));
+      height: auto;
+      aspect-ratio: 1280 / 844;
+      image-rendering: auto;
+      box-shadow: 0 0 60px rgba(255, 93, 115, 0.08);
+    }
+  </style>
+</head>
+<body>
+  <canvas id="game" width="1280" height="844" tabindex="0"></canvas>
+  <script type="module" src="src/game.js"></script>
+</body>
+</html>
