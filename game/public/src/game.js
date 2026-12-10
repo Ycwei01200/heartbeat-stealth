@@ -17,12 +17,15 @@ import { PulseTracker, LiveSignal, MockSignal, clamp } from "./signals.js";
 import { Sound } from "./audio.js";
 import { drawRunChart } from "./chart.js";
 import { paintRomanMap } from "./roman-map.js";
-import { drawThirdPerson, drawTacticalMap, nearbyPatrols, toWorldMovement } from "./first-person.js";
+import { CHASE_DISTANCE, chaseDistance, drawOffscreenAlerts, getChaseCamera, drawThirdPerson, drawTacticalMap, nearbyPatrols, toWorldMovement } from "./first-person.js";
 import { Collisions } from "../vendor/collisions/Collisions.mjs";
+import { Effects } from "./fx.js";
+import { drawGrain, drawHeartbeatPulse, drawHiddenGrade } from "./screen-fx.js";
+import { drawTitleBackdrop } from "./title-scene.js";
 import { advanceBeat, createWave, drawTarot, PULSE_COST, TAROT, WALL_REACH, waveRadius, waveReaches, WAVE_LIFE, WAVE_TRAVEL } from "./heartbeat.js";
 
 const W = 1280;
-const HUD_H = 96; // info strip above the map
+const HUD_H = 0; // the world fills the canvas; the HUD floats over its corners
 const WORLD_H = 720;
 const H = 844;
 const VIEW_H = H - HUD_H;
@@ -31,10 +34,23 @@ const SAMPLE_CALIBRATION_SECONDS = 6; // the sample pulse is steady, so a short 
 const SAMPLE_MIN_READINGS = 4;
 const PLAYER_R = 11; // drawing and detection size
 const PLAYER_BODY_R = 9; // round collision body: slides around wall corners instead of catching on them
-const MOUSE_TURN = 0.0035; // radians per pixel of mouse movement while the pointer is locked
-const ALIGN_SNAP = Math.PI / 6; // walking within 30° of a corridor eases the camera straight along it
+// Iona stays in the middle of the screen; the mouse swings the world around her (the camera
+// orbits her at a fixed distance). Nothing turns the camera except the player: no auto-correction.
+const MOUSE_TURN = 0.0014; // radians per pixel of mouse movement while the pointer is locked
+const TURN_SMOOTH = 16; // how quickly queued mouse turning is applied (per second): no jerky steps
+const ACCEL = 14; // how fast walking speed builds up and dies down (per second)
 const CALM = 0.2; // below this stress you charge shadow
 const SHAKY = 0.6; // above this you can't vanish
+// Type: a Roman serif for titles and numbers, a clean sans for everything you read in play.
+const SERIF = 'Georgia, "Palatino Linotype", "Book Antiqua", "Times New Roman", serif';
+const SANS = '"Segoe UI", "Helvetica Neue", Arial, system-ui, sans-serif';
+const MONO = 'ui-monospace, "Cascadia Mono", Consolas, monospace';
+const GOLD = "#d9b87a";
+const GOLD_LIGHT = "#f4e6c7";
+const fx = new Effects();
+const CARD_DEAL = 0.16; // seconds between the three tarot cards flying in
+const RESPAWN_GRACE = 3; // seconds after a respawn in which nobody can spot you
+const RESPAWN_CLEARANCE = 170; // guards are walked on along their patrol until this far away and not looking
 const COLORS = {
   bg: "#070a12",
   player: "#ff5d73",
@@ -62,6 +78,8 @@ const terrainCtx = terrain.getContext("2d");
 let paintedLevel;
 const tarotArt = new Image();
 tarotArt.src = new URL("../assets/tarot-portraits.png", import.meta.url).href;
+const keyArt = new Image(); // Iona at the column: the title screen's backdrop
+keyArt.src = new URL("../assets/iona-field.png", import.meta.url).href;
 const tarotStage = new Image();
 tarotStage.src = new URL("../assets/tarot-stage.png", import.meta.url).href;
 const viewArt = {
@@ -88,6 +106,9 @@ viewArt.floorSurface = {
 };
 
 const sound = new Sound();
+// Which music plays on each screen.
+const SCENE_FOR_MODE = { title: "title", calibrate: "title", intro: "play", play: "play", caught: "play", clear: "clear", win: "win" };
+sound.setScene("title");
 const tracker = new PulseTracker();
 const keys = new Set();
 
@@ -104,7 +125,7 @@ const state = {
   mode: "title", // title | calibrate | intro | play | caught | clear | win
   modeTime: 0,
   levelIndex: 0,
-  player: { x: 0, y: 0, heading: 0, facing: 1, moving: false, sneaking: false, stride: 0 },
+  player: { x: 0, y: 0, heading: 0, facing: 1, moving: false, sneaking: false, stride: 0, vx: 0, vy: 0, camDist: CHASE_DISTANCE },
   perspective: "third",
   controlsOpen: false,
   checkpoint: null,
@@ -137,6 +158,8 @@ const state = {
   levelStats: [], // per level: { name, stressSum, time, caught, intel, intelTotal, score }
   cur: null, // stats of the level being played
   radioCooldown: 0,
+  respawnGrace: 0, // seconds left in which nobody can spot you after a respawn
+  hiddenFx: 0, // eased 0..1 strength of the "vanished" colour grade
   caughtReason: "",
 };
 
@@ -152,7 +175,7 @@ addEventListener("keydown", (e) => {
 addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
 addEventListener("blur", () => keys.clear());
 
-// Mouse steering: click the game to lock the pointer, then move the mouse to turn.
+// Mouse steering: click the game to lock the pointer, then move the mouse to swing the view around Iona.
 // Esc releases the pointer (the browser does that); a second Esc leaves the run as before.
 let mouseTurn = 0;
 let pointerReleasedAt = -Infinity;
@@ -183,7 +206,9 @@ function onKey(k) {
   }
   if (state.mode === "title") {
     if (k === "m") useSample(signal === live);
-    if (k === "t" || (k === "enter" && live.serverMissing)) {
+    // No camera sending anything (or no server at all): Enter just starts playing on the
+    // sample pulse instead of waiting in calibration for readings that will never come.
+    if (k === "t" || (k === "enter" && (live.serverMissing || !live.phoneAlive()))) {
       useSample(true);
       setMode("calibrate");
     } else if (k === "enter") setMode("calibrate");
@@ -198,10 +223,14 @@ function onKey(k) {
     const count = state.tarotOffer.length;
     if (count && (k === "arrowleft" || k === "arrowright")) {
       state.tarotFocus = (state.tarotFocus + count + (k === "arrowleft" ? -1 : 1)) % count;
+      sound.uiMove();
     } else if (k === "enter" || /^[1-3]$/.test(k)) {
-      const card = state.tarotOffer[k === "enter" ? state.tarotFocus : Number(k) - 1];
-      if (card) {
+      const index = k === "enter" ? state.tarotFocus : Number(k) - 1;
+      const card = state.tarotOffer[index];
+      // A card can only be picked once it has been dealt and turned face up.
+      if (card && (!state.cardsRevealed || state.cardsRevealed[index])) {
         state.tarot.push(card);
+        sound.uiConfirm();
         state.tarotOffer = [];
         nextLevel();
       }
@@ -254,6 +283,16 @@ function setMode(mode) {
   state.mode = mode;
   state.modeTime = 0;
   state.controlsOpen = false;
+  sound.setScene(SCENE_FOR_MODE[mode] ?? "play");
+  if (["intro", "clear", "win"].includes(mode)) {
+    fx.clear();
+    fx.fadeIn(mode === "clear" ? 0.45 : 0.6);
+  }
+  state.stampBurst = false;
+  if (mode === "clear") {
+    state.cardsRevealed = [false, false, false];
+    state.cardsDealt = [false, false, false];
+  }
   if (mode === "calibrate") {
     tracker.baseline = null;
     tracker.beginCalibration();
@@ -310,6 +349,9 @@ function respawn() {
   p.moving = false;
   p.sneaking = false;
   p.stride = 0;
+  p.vx = 0;
+  p.vy = 0;
+  p.camDist = CHASE_DISTANCE;
   state.detection = 0;
   state.pings = [];
   state.pulseQueued = false;
@@ -319,7 +361,18 @@ function respawn() {
   state.guards.forEach((g) => g.reset());
   // A scare that already fired stays awake; one that didn't stays hidden.
   for (const s of state.scares) if (s.fired) s.guard.dormant = false;
+  // A guard whose patrol starts next to the checkpoint (the core room, say) would spot you the
+  // moment you reappear. Walk such guards on along their own route until they are clear.
+  for (const g of state.guards) {
+    if (!(g instanceof Guard) || g.dormant) continue;
+    for (let n = 0; n < 600 && respawnThreat(g, p); n++) g.update(0.05);
+  }
+  state.respawnGrace = 0;
   if (state.hasCore && level.def.escapeTimer) state.escape = level.def.escapeTimer;
+}
+
+function respawnThreat(g, p) {
+  return Math.hypot(g.x - p.x, g.y - p.y) < RESPAWN_CLEARANCE || g.sees(p.x, p.y, 1) > 0;
 }
 
 function nextLevel() {
@@ -354,6 +407,15 @@ requestAnimationFrame(frame);
 function update(dt, nowMs) {
   if (state.controlsOpen) return;
   state.modeTime += dt;
+  fx.update(dt);
+  sound.setTension({
+    stress: state.mode === "play" ? gameStress(nowMs) : 0,
+    detection: state.mode === "play" ? clamp(state.detection, 0, 1) : 0,
+    alarm: state.mode === "play" && (state.lockdown > 0 || state.escape > 0),
+  });
+  const hiddenTarget = state.mode === "play" && state.invisible ? 1 : 0;
+  state.hiddenFx += (hiddenTarget - state.hiddenFx) * Math.min(1, dt * 6);
+  if (state.mode === "clear") updateCardSparkle(dt);
   state.shake = Math.max(0, state.shake - dt * 3);
   state.flash = Math.max(0, state.flash - dt * 1.2);
   if (state.mode !== "play") {
@@ -365,7 +427,7 @@ function update(dt, nowMs) {
   const { phase, beat } = advanceBeat(state.heartPhase, bpm || 0, dt);
   state.heartPhase = phase;
   if (beat && !["title", "play"].includes(state.mode)) sound.heartbeat(tracker.stress);
-  if (state.alarmIn > 0) {
+  if (state.alarmIn > 0 && state.mode === "play") { // held while the caught screen is up
     state.alarmIn = Math.max(0, state.alarmIn - dt);
     if (state.alarmIn === 0) startLockdown();
   }
@@ -383,7 +445,9 @@ function update(dt, nowMs) {
   if (state.mode === "caught") {
     if (state.modeTime > 1.8) {
       respawn();
+      state.respawnGrace = RESPAWN_GRACE; // a moment to slip away before anyone can spot you again
       state.mode = "play";
+      state.modeTime = 0;
     }
     return;
   }
@@ -407,9 +471,10 @@ function update(dt, nowMs) {
   if (keys.has("s") || keys.has("arrowdown")) iy += 1;
   const turn = Number(keys.has("arrowright")) - Number(keys.has("arrowleft"));
   if (state.perspective === "third") {
-    p.heading = (p.heading + turn * 2.25 * dt + mouseTurn) % (Math.PI * 2);
-    // Walking straight on without steering: settle the camera along the corridor.
-    if (!turn && !mouseTurn && iy < 0 && !ix) p.heading = alignHeading(p.heading, dt);
+    // Mouse turning is queued and applied smoothly over a few frames.
+    const mouseStep = Math.abs(mouseTurn) < 1e-4 ? mouseTurn : mouseTurn * Math.min(1, dt * TURN_SMOOTH);
+    mouseTurn -= mouseStep;
+    p.heading = (p.heading + turn * 2.25 * dt + mouseStep) % (Math.PI * 2);
     const world = toWorldMovement(p.heading, ix, -iy);
     ix = world.x;
     iy = world.y;
@@ -425,8 +490,17 @@ function update(dt, nowMs) {
   const speed = sneaking ? 85 * (hasTarot("chariot") ? 1.25 : 1) : 150;
   const oldX = p.x;
   const oldY = p.y;
-  mouseTurn = 0;
-  moveWithCollision(p, (ix / len) * speed * dt, (iy / len) * speed * dt, dt);
+  if (state.perspective !== "third") mouseTurn = 0;
+  // Speed eases in and out instead of jumping between 0 and full.
+  const ease = Math.min(1, dt * ACCEL);
+  p.vx += ((ix / len) * speed * (moving ? 1 : 0) - p.vx) * ease;
+  p.vy += ((iy / len) * speed * (moving ? 1 : 0) - p.vy) * ease;
+  if (Math.hypot(p.vx, p.vy) < 2 && !moving) p.vx = p.vy = 0;
+  moveWithCollision(p, p.vx * dt, p.vy * dt, dt);
+  // Chase camera: pulls in at once when a wall is behind Iona (it never enters a wall),
+  // and eases back out afterwards, so turning near walls does not make the view jump.
+  const camTarget = chaseDistance(level, p);
+  p.camDist = camTarget < p.camDist ? camTarget : p.camDist + (camTarget - p.camDist) * Math.min(1, dt * 3);
   p.moving = p.x !== oldX || p.y !== oldY;
   if (p.x !== oldX) p.facing = Math.sign(p.x - oldX);
   if (p.moving) p.stride += Math.hypot(p.x - oldX, p.y - oldY) * Math.PI / 32;
@@ -491,9 +565,19 @@ function update(dt, nowMs) {
   // --- detection.
   let seen = 0;
   let seenByCamera = false;
-  if (!state.invisible) {
-    for (const g of state.guards) {
-      const s = g.sees(p.x, p.y, stress);
+  state.respawnGrace = Math.max(0, state.respawnGrace - dt);
+  const canBeSeen = !state.invisible && state.respawnGrace === 0;
+  const sightings = state.guards.map((g) => (canBeSeen ? g.sees(p.x, p.y, stress) : 0));
+  state.guards.forEach((g, i) => {
+    // Each watcher's own awareness drives the ? / ! above its head; it rises at the same rate
+    // as the shared detection meter, so a full ring means that watcher is about to catch you.
+    const s = sightings[i];
+    const rate = 0.9 * s * (1 + 1.6 * stress) * (inShadow ? 0.5 : 1) * (state.lockdown > 0 ? 1.3 : 1) * (g instanceof Camera ? 1.2 : 1);
+    g.noticeStep?.(s, rate, dt);
+  });
+  if (canBeSeen) {
+    for (const [i, g] of state.guards.entries()) {
+      const s = sightings[i];
       if (s <= 0) continue;
       seen = Math.max(seen, s);
       if (g instanceof Camera) {
@@ -536,6 +620,9 @@ function update(dt, nowMs) {
       it.taken = true;
       cur.intel += 1;
       sound.intel();
+      const at = playerScreen();
+      fx.burst(at.x, at.y - 40, COLORS.intel, 28, { speed: 170, size: 2.6 });
+      fx.float(`+1 INTEL  ${cur.intel}/${cur.intelTotal}`, at.x, at.y - 110, COLORS.intel);
     }
   }
   if (!state.hasCore && Math.hypot(p.x - level.core.x, p.y - level.core.y) < 22) grabCore();
@@ -582,8 +669,13 @@ function radioNearestGuard(p) {
 function grabCore() {
   state.hasCore = true;
   state.checkpoint = { x: level.core.x, y: level.core.y };
-  sound.pickup();
+  sound.coreStolen();
   state.alarmIn = 0.35;
+  // Make it obvious this is the planned alarm, not being caught.
+  const at = playerScreen();
+  fx.burst(at.x, at.y - 50, COLORS.core, 70, { speed: 300, size: 3.4 });
+  fx.ring(at.x, at.y - 50, COLORS.core, { radius: 260, life: 0.8 });
+  fx.showBanner("CORE STOLEN", `Alarm! You are NOT spotted. Stay out of sight for ${level.def.lockdownSeconds} s, then head for the exit.`, COLORS.core, 3.4);
 }
 
 function startLockdown() {
@@ -711,7 +803,7 @@ function moveWithCollision(p, dx, dy, dt = 1 / 60) {
   // Corridor centring: in a one-tile corridor, ease towards its middle line.
   const tx = Math.floor(x / TILE);
   const ty = Math.floor(y / TILE);
-  const pull = Math.min(1, dt * 6);
+  const pull = Math.min(1, dt * 2.5);
   if (Math.abs(dx) > Math.abs(dy) && level.isWallTile(tx, ty - 1) && level.isWallTile(tx, ty + 1)) {
     ({ x, y } = resolveWalls(phys, x, y + ((ty + 0.5) * TILE - y) * pull));
   } else if (Math.abs(dy) > Math.abs(dx) && level.isWallTile(tx - 1, ty) && level.isWallTile(tx + 1, ty)) {
@@ -719,15 +811,6 @@ function moveWithCollision(p, dx, dy, dt = 1 / 60) {
   }
   p.x = x;
   p.y = y;
-}
-
-/** Ease a heading that is nearly along a corridor axis onto that axis. */
-function alignHeading(heading, dt) {
-  const quarter = Math.PI / 2;
-  const target = Math.round(heading / quarter) * quarter;
-  const diff = target - heading;
-  if (Math.abs(diff) > ALIGN_SNAP || Math.abs(diff) < 1e-4) return heading;
-  return heading + diff * Math.min(1, dt * 2.5);
 }
 
 // ---------------------------------------------------------------- scoring
@@ -742,6 +825,54 @@ function totalScore() {
   const done = state.levelStats.filter((s) => s.score > 0 || s.time > 0);
   if (!done.length) return 0;
   return Math.round(done.reduce((a, s) => a + s.score, 0) / done.length);
+}
+
+function rankLetter(score) {
+  return score >= 90 ? "S" : score >= 75 ? "A" : score >= 55 ? "B" : score >= 35 ? "C" : "D";
+}
+const RANK_COLORS = { S: "#fde68a", A: "#5eead4", B: "#93c5fd", C: "#fdba74", D: "#fca5a5" };
+
+/** A wax-seal style rank stamp that thumps in at `appearAt` seconds into the screen. */
+function drawRankStamp(letter, x, y, r, appearAt) {
+  const t = state.modeTime - appearAt;
+  if (t < 0) return;
+  const k = clamp(t / 0.28, 0, 1);
+  const scale = 1 + (1 - easeOut(k)) * 1.4;
+  const color = RANK_COLORS[letter] ?? GOLD_LIGHT;
+  ctx.save();
+  ctx.globalAlpha = k;
+  ctx.translate(x, y);
+  ctx.rotate(-0.12);
+  ctx.scale(scale, scale);
+  const seal = ctx.createRadialGradient(0, -r * 0.3, r * 0.2, 0, 0, r);
+  seal.addColorStop(0, "#7a1f2b");
+  seal.addColorStop(1, "#3b0b13");
+  ctx.shadowColor = "rgba(0,0,0,0.6)";
+  ctx.shadowBlur = 12;
+  ctx.fillStyle = seal;
+  ctx.beginPath();
+  for (let i = 0; i < 24; i++) {
+    const a = (i / 24) * Math.PI * 2;
+    const rr = r * (i % 2 ? 0.93 : 1);
+    ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = GOLD;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 0.78, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.shadowColor = color;
+  ctx.shadowBlur = 14;
+  text(letter, 0, r * 0.36, { size: r * 1.05, bold: true, serif: true, align: "center", color });
+  ctx.restore();
+  if (!state.stampBurst && k >= 1) {
+    state.stampBurst = true;
+    fx.burst(x, y, color, 34, { speed: 220, gravity: 80, size: 2.6 });
+    fx.ring(x, y, color, { radius: r * 2.6, life: 0.5, width: 3 });
+  }
 }
 
 function calmRank(score) {
@@ -771,10 +902,19 @@ function saveBest(score) {
 // ---------------------------------------------------------------- drawing
 
 function draw(nowMs) {
-  if (state.mode === "clear") {
-    drawClear();
-    return;
-  }
+  if (state.mode === "clear") drawClear();
+  else drawScene(nowMs);
+  fx.draw(ctx, W, H, text);
+}
+
+/** Where Iona is on the canvas, for effects that burst from her. */
+function playerScreen() {
+  const p = state.player;
+  if (state.perspective === "third") return { x: W / 2, y: H - 110 };
+  return { x: p.x, y: HUD_H + p.y * VIEW_H / WORLD_H };
+}
+
+function drawScene(nowMs) {
   ctx.save();
   if (state.shake > 0) ctx.translate((Math.random() - 0.5) * 14 * state.shake, (Math.random() - 0.5) * 14 * state.shake);
   ctx.fillStyle = COLORS.bg;
@@ -792,6 +932,8 @@ function draw(nowMs) {
     drawWatchersAndLight(false);
     drawPings();
     drawPlayer();
+  } else if (state.mode === "title") {
+    drawTitleBackdrop(ctx, W, H, nowMs, keyArt, { bpm: tracker.smoothed || 72 });
   } else {
     ctx.scale(1, VIEW_H / WORLD_H);
     ctx.drawImage(terrain, 0, 0);
@@ -808,16 +950,82 @@ function draw(nowMs) {
     ctx.fillStyle = `rgba(244,63,94,${a})`;
     ctx.fillRect(0, 0, W, H);
   }
-  drawVignette();
+  drawVignette(nowMs);
 
-  if (state.mode === "title") centered(() => drawTitle(nowMs));
+  if (state.mode === "title") centered(() => drawTitle(nowMs), false); // the key art has its own shading
   else if (state.mode === "calibrate") centered(() => drawCalibration());
-  else drawHud(nowMs);
+  else if (state.mode !== "intro") drawHud(nowMs);
   if (isSample() && (state.mode === "play" || state.mode === "intro") && !state.controlsOpen) drawSampleChip();
   if (state.mode === "intro") drawIntro();
   if (state.mode === "caught") drawBanner(state.caughtReason, "Back to the last checkpoint. Breathe.", COLORS.alert);
+  if (state.mode === "play" && state.respawnGrace > 0 && !state.controlsOpen) {
+    text(`UNSEEN ${state.respawnGrace.toFixed(1)} s · slip away`, W / 2, H - 120,
+      { size: 18, bold: true, align: "center", color: COLORS.text });
+  }
   if (state.mode === "win") centered(drawWin);
   if (state.controlsOpen) drawControls();
+}
+
+const VIEW_HALF_TAN = Math.tan(Math.PI / 5); // matches the third-person view's spread
+
+/** Objective marker floating over the world: diamond, label and distance; pinned to the screen edge when out of view. */
+function drawWaypoint(target, color, label, horizon) {
+  const cam = getChaseCamera(level, state.player);
+  const fwd = toWorldMovement(cam.heading, 0, 1);
+  const right = toWorldMovement(cam.heading, 1, 0);
+  const dx = target.x - cam.x;
+  const dy = target.y - cam.y;
+  const z = dx * fwd.x + dy * fwd.y;
+  const side = dx * right.x + dy * right.y;
+  const metres = Math.round(Math.hypot(target.x - state.player.x, target.y - state.player.y) / 20);
+  const horizonY = Number.isFinite(horizon) ? horizon : VIEW_H * 0.45;
+  let x;
+  let pinned = false;
+  if (z > 1) {
+    x = W / 2 + (side / z / VIEW_HALF_TAN) * (W / 2);
+  } else {
+    x = side >= 0 ? W : 0;
+  }
+  if (x < 60 || x > W - 60) {
+    pinned = true;
+    x = clamp(x, 60, W - 60);
+  }
+  const y = pinned ? VIEW_H * 0.5 : horizonY - 30;
+  const bob = Math.sin(performance.now() / 300) * 3;
+  const near = metres < 4;
+  ctx.save();
+  ctx.globalAlpha = near ? 0.35 : 0.92;
+  ctx.translate(x, y + bob);
+  ctx.shadowColor = color;
+  ctx.shadowBlur = 14;
+  ctx.fillStyle = "rgba(10,18,16,0.75)";
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(0, -11);
+  ctx.lineTo(9, 0);
+  ctx.lineTo(0, 11);
+  ctx.lineTo(-9, 0);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.arc(0, 0, 3, 0, Math.PI * 2);
+  ctx.fill();
+  if (pinned) {
+    // a chevron pointing off-screen
+    const dir = x < W / 2 ? -1 : 1;
+    ctx.beginPath();
+    ctx.moveTo(dir * 16, -7);
+    ctx.lineTo(dir * 24, 0);
+    ctx.lineTo(dir * 16, 7);
+    ctx.stroke();
+  }
+  text(label, 0, -18, { size: 11, bold: true, serif: true, align: "center", color });
+  text(`${metres} m`, 0, 26, { size: 11, bold: true, align: "center", color: GOLD_LIGHT });
+  ctx.restore();
 }
 
 function prepareTerrain() {
@@ -832,6 +1040,8 @@ function drawThirdPersonScene() {
   const objects = state.guards.filter((guard) => !guard.dormant).map((guard) => ({
     x: guard.x,
     y: guard.y,
+    aware: state.mode === "play" ? guard.aware ?? 0 : 0,
+    investigating: state.mode === "play" && guard.state === "investigate",
     kind: guard instanceof Camera ? "camera" : "guard",
     alert: guard.stunned > 0 || guard.alertFlash > 0,
     color: guard.stunned > 0 ? COLORS.core : guard.alertFlash > 0 ?
@@ -845,14 +1055,17 @@ function drawThirdPersonScene() {
 
   const horizon = drawThirdPerson(ctx, level, state.player, objects, W, VIEW_H, viewArt, state.invisible);
   const mapX = W - 213;
-  drawTacticalMap(ctx, level, state.player, objects, state.pings, mapX, 26, 187, 126);
-  text("LOCAL MAP", mapX + 2, 16, { size: 11, bold: true, color: "#f4e6c7" });
+  panel(mapX - 10, 14, 207, 158, 0.7);
+  drawTacticalMap(ctx, level, state.player, objects, state.pings, mapX, 38, 187, 126);
+  text("LOCAL MAP", mapX + 93, 31, { size: 11, bold: true, serif: true, align: "center", color: GOLD });
   if (state.mode !== "play") return;
+  drawWaypoint(objective, state.hasCore ? COLORS.exit : COLORS.core, state.hasCore ? "EXIT" : "CORE", horizon);
+  drawOffscreenAlerts(ctx, state.player, state.guards.filter((g) => !g.dormant), W, VIEW_H, performance.now());
   const { ahead, behind } = state.patrolCue;
   if (ahead || behind) {
     const cue = ahead && behind ? "FOOTSTEPS AHEAD AND BEHIND" : ahead ? "FOOTSTEPS AHEAD" : "FOOTSTEPS BEHIND";
-    panel(W / 2 - 174, 20, 348, 34);
-    text(cue, W / 2, 42, { size: 14, bold: true, align: "center", color: ahead && behind ? "#ffb37c" : "#f4e6c7" });
+    panel(W / 2 - 174, 136, 348, 32);
+    text(cue, W / 2, 157, { size: 13, bold: true, align: "center", color: ahead && behind ? "#ffb37c" : GOLD_LIGHT });
   }
   const beatGlow = Math.exp(-state.heartPhase * 14);
   ctx.save();
@@ -1101,33 +1314,85 @@ function drawHeart(x, y, r) {
 }
 
 /** Full-screen overlays are laid out for 720 px of height; this centres them on the taller canvas. */
-function centered(fn) {
-  ctx.fillStyle = "rgba(4,6,12,0.75)";
-  ctx.fillRect(0, 0, W, H);
+function centered(fn, dim = true) {
+  if (dim) {
+    ctx.fillStyle = "rgba(4,6,12,0.75)";
+    ctx.fillRect(0, 0, W, H);
+  }
   ctx.save();
   ctx.translate(0, (H - WORLD_H) / 2);
   fn();
   ctx.restore();
 }
 
-function drawVignette() {
-  const stress = state.mode === "play" ? gameStress() : 0;
-  const g = ctx.createRadialGradient(W / 2, H / 2, H * 0.35, W / 2, H / 2, H * 0.85);
+function drawVignette(nowMs = performance.now()) {
+  const inGame = ["intro", "play", "caught"].includes(state.mode);
+  const playing = state.mode === "play";
+  const stress = playing ? gameStress() : 0;
+  const g = ctx.createRadialGradient(W / 2, H / 2, H * 0.4, W / 2, H / 2, H * 0.88);
   g.addColorStop(0, "rgba(0,0,0,0)");
-  g.addColorStop(1, `rgba(${Math.round(80 * stress)},0,${Math.round(10 * stress)},${0.55 + 0.3 * stress})`);
+  g.addColorStop(1, `rgba(0,0,0,${inGame ? 0.42 : state.mode === "title" ? 0.3 : 0.55})`);
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, W, H);
+  if (inGame) {
+    // The screen edge thumps with the real heartbeat, harder when tense; red glow while seen.
+    drawHeartbeatPulse(ctx, W, H, { beat: Math.exp(-state.heartPhase * 14), stress,
+      detection: playing ? clamp(state.detection, 0, 1) : 0, nowMs });
+    drawHiddenGrade(ctx, W, H, state.hiddenFx, nowMs); // vanished: cold, drained colour
+  }
+  drawGrain(ctx, W, H, nowMs, 0.035);
 }
 
 // ---------------------------------------------------------------- HUD and screens
 
-function panel(x, y, w, h) {
-  ctx.fillStyle = "rgba(7,10,18,0.86)";
-  ctx.strokeStyle = "rgba(124,138,165,0.35)";
-  ctx.lineWidth = 1;
-  roundRect(x, y, w, h, 10);
+function panel(x, y, w, h, alpha = 0.84) {
+  ctx.save();
+  const body = ctx.createLinearGradient(x, y, x, y + h);
+  body.addColorStop(0, `rgba(27,43,38,${alpha})`);
+  body.addColorStop(1, `rgba(11,19,17,${alpha})`);
+  ctx.shadowColor = "rgba(0,0,0,0.45)";
+  ctx.shadowBlur = 14;
+  ctx.shadowOffsetY = 4;
+  ctx.fillStyle = body;
+  roundRect(x, y, w, h, 6);
   ctx.fill();
+  ctx.shadowColor = "transparent";
+  ctx.strokeStyle = "rgba(217,184,122,0.85)";
+  ctx.lineWidth = 1;
   ctx.stroke();
+  ctx.strokeStyle = "rgba(217,184,122,0.28)";
+  roundRect(x + 3.5, y + 3.5, w - 7, h - 7, 4);
+  ctx.stroke();
+  ctx.fillStyle = GOLD;
+  for (const [cx, cy] of [[x, y], [x + w, y], [x, y + h], [x + w, y + h]]) {
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - 3.5);
+    ctx.lineTo(cx + 3.5, cy);
+    ctx.lineTo(cx, cy + 3.5);
+    ctx.lineTo(cx - 3.5, cy);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+/** A rounded meter with a soft glow on its filled part. */
+function meter(x, y, w, h, v, color) {
+  ctx.save();
+  ctx.fillStyle = "rgba(244,230,199,0.12)";
+  roundRect(x, y, w, h, h / 2);
+  ctx.fill();
+  const fill = w * clamp(v, 0, 1);
+  if (fill > 1) {
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 8;
+    const g = ctx.createLinearGradient(x, 0, x + w, 0);
+    g.addColorStop(0, color);
+    g.addColorStop(1, "#ffffff");
+    ctx.fillStyle = color;
+    roundRect(x, y, Math.max(h, fill), h, h / 2);
+    ctx.fill();
+  }
+  ctx.restore();
 }
 
 function roundRect(x, y, w, h, r) {
@@ -1140,9 +1405,9 @@ function roundRect(x, y, w, h, r) {
   ctx.closePath();
 }
 
-function text(str, x, y, { size = 14, color = COLORS.text, align = "left", bold = false, serif = false, maxWidth } = {}) {
-  const face = serif ? 'Georgia, "Times New Roman", serif' : 'ui-monospace, "Cascadia Mono", Consolas, monospace';
-  ctx.font = `${bold ? "bold " : ""}${size}px ${face}`;
+function text(str, x, y, { size = 14, color = COLORS.text, align = "left", bold = false, serif = false, mono = false, italic = false, maxWidth } = {}) {
+  const face = serif ? SERIF : mono ? MONO : SANS;
+  ctx.font = `${italic ? "italic " : ""}${bold ? "bold " : ""}${size}px ${face}`;
   ctx.fillStyle = color;
   ctx.textAlign = align;
   if (maxWidth) ctx.fillText(str, x, y, maxWidth);
@@ -1192,6 +1457,62 @@ function drawPulseStrip(x, y, w, h, nowMs) {
   ctx.restore();
 }
 
+/** Serif title in pale gold with a soft dark (or coloured) shadow. Centred on x. */
+function titleText(str, x, y, size, glow = "rgba(0,0,0,0.7)", blur = 12) {
+  ctx.save();
+  ctx.shadowColor = glow;
+  ctx.shadowBlur = blur;
+  ctx.shadowOffsetY = 3;
+  text(str, x, y, { size, bold: true, serif: true, align: "center", color: GOLD_LIGHT });
+  ctx.restore();
+}
+
+/** Entrance for a screen's content: fades in and slides up 16 px over 0.35 s (ease-out cubic), counted from state.modeTime. Call between ctx.save() and ctx.restore(). */
+function enterScreen(alpha = 1) {
+  const k = clamp(state.modeTime / 0.35, 0, 1);
+  const e = 1 - Math.pow(1 - k, 3);
+  ctx.globalAlpha = clamp(alpha * e, 0, 1);
+  ctx.translate(0, (1 - e) * 16);
+}
+
+/** A small gold-bordered key cap such as ENTER. (x, y) is its top-left corner. Returns its width. */
+function keyCap(label, x, y) {
+  const w = keyCapWidth(label);
+  ctx.save();
+  ctx.fillStyle = "rgba(9,17,14,0.9)";
+  roundRect(x, y, w, 22, 5);
+  ctx.fill();
+  ctx.strokeStyle = GOLD;
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  text(label, x + w / 2, y + 15, { size: 12, bold: true, align: "center", color: GOLD_LIGHT });
+  ctx.restore();
+  return w;
+}
+
+function keyCapWidth(label) {
+  ctx.save();
+  ctx.font = `bold 12px ${SANS}`;
+  const w = Math.max(26, ctx.measureText(label).width + 16);
+  ctx.restore();
+  return w;
+}
+
+/** A centred row mixing key caps ({ key }) and plain labels ({ text }). y is the text baseline. */
+function keyLine(parts, cx, y) {
+  const gap = 8;
+  ctx.save();
+  ctx.font = `bold 12px ${SANS}`;
+  const widths = parts.map((p) => (p.key ? keyCapWidth(p.key) : ctx.measureText(p.text).width));
+  ctx.restore();
+  let x = cx - (widths.reduce((a, b) => a + b, 0) + gap * (parts.length - 1)) / 2;
+  parts.forEach((p, i) => {
+    if (p.key) keyCap(p.key, x, y - 15);
+    else text(p.text, x, y, { size: 12, bold: true, color: GOLD_LIGHT });
+    x += widths[i] + gap;
+  });
+}
+
 function drawSignalBadge(x, y, stale = false) {
   const sample = isSample();
   const alive = signal.phoneAlive();
@@ -1201,135 +1522,229 @@ function drawSignalBadge(x, y, stale = false) {
     : live.serverMissing ? "NO GAME SERVER · sample run only"
     : "WAITING FOR CAMERA";
   const col = sample ? COLORS.camera : stale ? "#f97316" : alive ? COLORS.exit : COLORS.dim;
+  ctx.save();
+  ctx.font = `bold 12px ${SANS}`;
+  const w = ctx.measureText(label).width + 34;
+  ctx.restore();
+  // A small dark pill behind the status, so it reads over the scene.
+  ctx.fillStyle = "rgba(9,17,14,0.6)";
+  roundRect(x - 8, y - 15, w, 22, 11);
+  ctx.fill();
+  ctx.save();
+  ctx.shadowColor = col;
+  ctx.shadowBlur = 8;
   ctx.fillStyle = col;
   ctx.beginPath();
   ctx.arc(x + 6, y - 4, 5, 0, Math.PI * 2);
   ctx.fill();
+  ctx.restore();
   text(label, x + 18, y, { size: 12, color: col, bold: true });
 }
 
 function drawHud(nowMs) {
+  // A soft dark scrim along the top keeps the HUD readable over a bright sky.
+  const scrim = ctx.createLinearGradient(0, 0, 0, 220);
+  scrim.addColorStop(0, "rgba(5,9,8,0.62)");
+  scrim.addColorStop(1, "rgba(5,9,8,0)");
+  ctx.fillStyle = scrim;
+  ctx.fillRect(0, 0, W, 220);
   const bpm = tracker.smoothed;
   const stale = tracker.staleness(nowMs);
-  ctx.fillStyle = "#152621";
-  ctx.fillRect(0, 0, W, HUD_H);
-  ctx.fillStyle = "#71664c";
-  ctx.fillRect(0, HUD_H - 1, W, 1);
-
-  // Left: the live signal.
-  drawSignalBadge(20, 26, stale > 8);
-  const beat = Math.exp(-state.heartPhase * 14);
-  ctx.save();
-  ctx.shadowColor = COLORS.player;
-  ctx.shadowBlur = 10 + 14 * beat;
-  ctx.fillStyle = COLORS.player;
-  drawHeart(34, 62, 9 * (1 + 0.3 * beat));
-  ctx.restore();
-  text(bpm ? `${Math.round(bpm)}` : "--", 54, 78, { size: 42, bold: true, color: COLORS.player });
-  text("bpm", bpm && bpm >= 100 ? 134 : 110, 78, { size: 13, color: COLORS.dim });
-  const d = tracker.delta;
-  text(`baseline ${tracker.baseline ? Math.round(tracker.baseline) : "--"}`, 160, 50, { size: 13, color: COLORS.calm });
-  text(`${d >= 0 ? "+" : ""}${d.toFixed(0)} bpm`, 160, 69, { size: 13, color: d > 5 ? COLORS.alert : COLORS.text });
-  const conf = tracker.lastConfidence;
-  text(`SDK confidence ${conf == null ? "n/a" : conf.toFixed(2)}`, 160, 87, { size: 11, color: COLORS.dim });
-  drawPulseStrip(330, 14, 220, 68, nowMs);
-  text("last 30 s", 330, 92, { size: 10, color: COLORS.dim });
-
-  // Right: nerves, shadow charge, detection.
   const stress = gameStress(nowMs);
   const calm = stress < CALM && stale <= 8;
-  const rx = W - 420;
-  const mood = stale > 8 ? "SIGNAL LOST" : state.invisible ? "VANISHED" : calm ? "calm · charging" : stress >= SHAKY ? "PANIC · can't vanish" : stress > 0.35 ? "TENSE" : "steady";
-  text("NERVES", rx, 22, { size: 11, color: COLORS.dim, bold: true });
-  text(mood, W - 20, 22, { size: 11, align: "right", bold: true, color: calm || state.invisible ? COLORS.calm : stress >= SHAKY ? COLORS.alert : COLORS.text });
-  bar(rx, 27, 400, 7, stress, calm ? COLORS.calm : COLORS.player);
-  ctx.fillStyle = "rgba(244,63,94,0.8)";
-  ctx.fillRect(rx + 400 * SHAKY, 25, 2, 11);
-  const pulseLabel = state.pulseQueued ? "PULSE ON NEXT BEAT" : `F PULSE · ${Math.round(pulseCost() * 100)}%`;
-  text(`SHADOW  hold SPACE  ·  ${pulseLabel}`, rx, 50, { size: 11, color: state.pulseQueued ? COLORS.core : COLORS.dim, bold: true });
-  text(`${Math.round(state.charge * 100)}%`, W - 20, 50, { size: 11, align: "right", color: COLORS.calm, bold: true });
-  bar(rx, 55, 400, 7, state.charge, state.shaky ? "#475569" : COLORS.calm);
-  text("DETECTION", rx, 78, { size: 11, color: COLORS.dim, bold: true });
-  if (state.mode === "play" || state.mode === "intro") {
-    text("H  HELP", W - 20, 78, { size: 10, color: "#b4bfaa", align: "right" });
-  }
-  bar(rx, 83, 400, 7, clamp(state.detection, 0, 1), COLORS.alert);
 
-  // Centre: level, objective, the most urgent message.
-  const cx = 715;
-  const CENTRE_W = 270; // room between the pulse strip and the right-hand bars
+  // Top left: the heart medallion, the number that drives the whole game.
+  drawHeartMedallion(74, 78, bpm, stale > 8, stress);
+  const d = tracker.delta;
+  text(bpm ? `${Math.round(bpm)}` : "--", 134, 86, { size: 48, bold: true, serif: true, color: stale > 8 ? COLORS.dim : COLORS.player });
+  text("BPM", bpm && bpm >= 100 ? 222 : 194, 86, { size: 12, bold: true, color: GOLD });
+  text(`${d >= 0 ? "+" : ""}${d.toFixed(0)} from your calm ${tracker.baseline ? Math.round(tracker.baseline) : "--"}`, 136, 108,
+    { size: 13, color: d > 5 ? "#ffb4a8" : GOLD_LIGHT });
+  panel(22, 132, 268, 52, 0.7);
+  drawPulseStrip(32, 138, 248, 40, nowMs);
+  drawSignalBadge(26, 204, stale > 8);
+
+  // Top centre: where you are and what to do next.
+  const cx = W / 2;
   const cur = state.cur;
-  text(`${level.name.toUpperCase()}  ·  intel ${cur ? cur.intel : 0}/${cur ? cur.intelTotal : 0}`, cx, 24,
-    { size: 13, bold: true, align: "center", color: COLORS.text, maxWidth: CENTRE_W });
-  drawObjectiveSteps(cx, 46, CENTRE_W);
+  ctx.save();
+  ctx.shadowColor = "rgba(0,0,0,0.8)";
+  ctx.shadowBlur = 8;
+  text(level.name.replace(/^\d+ · /, "").toUpperCase(), cx, 36, { size: 22, bold: true, serif: true, align: "center", color: GOLD_LIGHT });
+  ctx.restore();
+  drawLaurel(cx, 46, 150);
+  text(`INTEL ${cur ? cur.intel : 0}/${cur ? cur.intelTotal : 0}`, cx, 64, { size: 11, bold: true, align: "center", color: COLORS.intel });
+  drawObjectiveSteps(cx, 88, 380);
   let msg = "";
-  let col = COLORS.dim;
+  let col = GOLD_LIGHT;
   if (state.escape > 0) {
     msg = `DOORS SEAL IN ${state.escape.toFixed(1)}s`;
     col = COLORS.alert;
   } else if (state.lockdown > 0) {
-    msg = `LOCKDOWN ${state.lockdown.toFixed(1)}s`;
+    msg = `LOCKDOWN ${state.lockdown.toFixed(1)}s · stay hidden`;
     col = COLORS.alert;
   } else if (signal === live && stale > 8 && state.mode === "play") {
     msg = signal.phoneHint ? `Camera: ${signal.phoneHint}` : "No pulse: face + chest in frame";
     col = "#fbbf24";
   } else if (state.shaky && keys.has(" ")) {
-    msg = "too tense to vanish: breathe out slowly";
+    msg = "Too tense to vanish: breathe out slowly";
     col = "#fbbf24";
-  }
-  if (msg) text(msg, cx, 76, { size: msg.length > 32 ? 12 : 18, color: col, align: "center", bold: true, maxWidth: CENTRE_W });
-  else if (state.mode === "play" && level.isShadowAt(state.player.x, state.player.y)) {
-    text("IN COVER", cx, 76, { size: 12, color: COLORS.calm, align: "center", maxWidth: CENTRE_W });
-  } else if (state.tarot.length && state.mode === "play") {
-    text(state.tarot.map((card) => card.name).join(" · "), cx, 76, { size: 12, color: COLORS.camera, align: "center", maxWidth: CENTRE_W });
+  } else if (state.mode === "play" && level.isShadowAt(state.player.x, state.player.y)) {
+    msg = "IN COVER";
+    col = COLORS.calm;
   } else if (state.mode === "play" && state.levelIndex === 0 &&
     Math.hypot(state.player.x - level.start.x, state.player.y - level.start.y) < 100) {
-    text("Walk, sneak, stop: watch the ring shrink.", cx, 76, { size: 12, color: COLORS.calm, align: "center", maxWidth: CENTRE_W });
+    msg = "Walk, sneak, stop: watch the ring shrink.";
+    col = COLORS.calm;
   }
+  if (msg) {
+    ctx.save();
+    ctx.shadowColor = "rgba(0,0,0,0.9)";
+    ctx.shadowBlur = 6;
+    text(msg, cx, 118, { size: 15, bold: true, color: col, align: "center", maxWidth: 420 });
+    ctx.restore();
+  }
+
+  // Bottom right: nerves, shadow and the keys that use them.
+  const px = W - 334;
+  const py = H - 124;
+  panel(px, py, 314, 104);
+  const mood = stale > 8 ? "SIGNAL LOST" : state.invisible ? "VANISHED" : calm ? "calm · charging" : stress >= SHAKY ? "PANIC · can't vanish" : stress > 0.35 ? "tense" : "steady";
+  text("NERVES", px + 16, py + 24, { size: 11, bold: true, color: GOLD });
+  text(mood, px + 298, py + 24, { size: 12, bold: true, align: "right", color: calm || state.invisible ? COLORS.calm : stress >= SHAKY ? COLORS.alert : GOLD_LIGHT });
+  meter(px + 16, py + 31, 282, 8, stress, calm ? COLORS.calm : COLORS.player);
+  ctx.fillStyle = "rgba(244,63,94,0.9)";
+  ctx.fillRect(px + 16 + 282 * SHAKY, py + 28, 2, 14);
+  text("SHADOW", px + 16, py + 60, { size: 11, bold: true, color: GOLD });
+  text(`${Math.round(state.charge * 100)}%`, px + 298, py + 60, { size: 12, bold: true, align: "right", color: COLORS.calm });
+  meter(px + 16, py + 67, 282, 8, state.charge, state.shaky ? "#64748b" : COLORS.calm);
+  const pulseLabel = state.pulseQueued ? "PULSE ON NEXT BEAT" : `F pulse ${Math.round(pulseCost() * 100)}%`;
+  text(`SPACE vanish  ·  ${pulseLabel}  ·  H help`, px + 16, py + 94, { size: 11, color: state.pulseQueued ? COLORS.core : "#c9bfa8" });
+  if (state.tarot.length) {
+    text(state.tarot.map((card) => card.name).join(" · "), px + 298, py - 10, { size: 12, serif: true, align: "right", color: "#e9d5ff" });
+  }
+}
+
+/** A gold sundial ring with the heart in it, pulsing on every real beat. */
+function drawHeartMedallion(x, y, bpm, lost, stress) {
+  const beat = Math.exp(-state.heartPhase * 14);
+  ctx.save();
+  const face = ctx.createRadialGradient(x, y - 10, 6, x, y, 48);
+  face.addColorStop(0, "rgba(58,28,32,0.95)");
+  face.addColorStop(1, "rgba(14,20,18,0.92)");
+  ctx.shadowColor = "rgba(0,0,0,0.55)";
+  ctx.shadowBlur = 16;
+  ctx.fillStyle = face;
+  ctx.beginPath();
+  ctx.arc(x, y, 46, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = GOLD;
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  ctx.strokeStyle = "rgba(217,184,122,0.4)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.arc(x, y, 39, 0, Math.PI * 2);
+  ctx.stroke();
+  // twelve hour marks, like a Roman sundial
+  ctx.strokeStyle = GOLD;
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    const r1 = i % 3 ? 41 : 39;
+    ctx.beginPath();
+    ctx.moveTo(x + Math.cos(a) * r1, y + Math.sin(a) * r1);
+    ctx.lineTo(x + Math.cos(a) * 45, y + Math.sin(a) * 45);
+    ctx.stroke();
+  }
+  // a stress arc around the rim
+  ctx.strokeStyle = stress >= SHAKY ? COLORS.alert : stress < CALM ? COLORS.calm : COLORS.player;
+  ctx.lineWidth = 3;
+  ctx.shadowColor = ctx.strokeStyle;
+  ctx.shadowBlur = 10;
+  ctx.beginPath();
+  ctx.arc(x, y, 52, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * clamp(stress, 0.02, 1));
+  ctx.stroke();
+  // the heart
+  ctx.shadowColor = COLORS.player;
+  ctx.shadowBlur = 12 + 22 * beat;
+  ctx.fillStyle = lost ? COLORS.dim : COLORS.player;
+  drawHeart(x, y + 4, 15 * (1 + 0.28 * beat));
+  ctx.restore();
+}
+
+/** Two thin gold lines with a diamond: a small Roman divider. */
+function drawLaurel(cx, y, w) {
+  ctx.save();
+  const g = ctx.createLinearGradient(cx - w / 2, 0, cx + w / 2, 0);
+  g.addColorStop(0, "rgba(217,184,122,0)");
+  g.addColorStop(0.5, "rgba(217,184,122,0.9)");
+  g.addColorStop(1, "rgba(217,184,122,0)");
+  ctx.fillStyle = g;
+  ctx.fillRect(cx - w / 2, y, w, 1);
+  ctx.fillStyle = GOLD;
+  ctx.beginPath();
+  ctx.moveTo(cx, y - 3);
+  ctx.lineTo(cx + 3, y + 0.5);
+  ctx.lineTo(cx, y + 4);
+  ctx.lineTo(cx - 3, y + 0.5);
+  ctx.fill();
+  ctx.restore();
 }
 
 /** Always-visible "1 core > 2 alarm > 3 exit" track, with the current step lit. */
 function drawObjectiveSteps(cx, y, maxWidth) {
-  const steps = ["1 STEAL CORE", "2 SURVIVE ALARM", "3 EXIT"];
-  const sep = "  ›  ";
+  const steps = ["STEAL THE CORE", "SURVIVE THE ALARM", "REACH THE EXIT"];
   const now = objectiveStep();
-  ctx.font = "bold 11px ui-monospace, \"Cascadia Mono\", Consolas, monospace";
-  const widths = steps.map((s) => ctx.measureText(s).width);
-  const sepW = ctx.measureText(sep).width;
-  const total = widths.reduce((a, b) => a + b, 0) + sepW * (steps.length - 1);
+  ctx.font = `bold 11px ${SANS}`;
+  const widths = steps.map((s) => ctx.measureText(s).width + 34);
+  const gap = 14;
+  const total = widths.reduce((a, b) => a + b, 0) + gap * (steps.length - 1);
   const scale = Math.min(1, maxWidth / total);
   ctx.save();
   ctx.translate(cx - (total * scale) / 2, y);
-  ctx.scale(scale, 1);
+  ctx.scale(scale, scale);
   let x = 0;
   steps.forEach((label, i) => {
-    const color = i === now ? (i === 1 ? COLORS.alert : COLORS.calm) : i < now ? "#5b6b62" : COLORS.dim;
-    if (i === now) {
-      ctx.fillStyle = i === 1 ? "rgba(244,63,94,0.16)" : "rgba(94,234,212,0.14)";
-      roundRect(x - 5, -12, widths[i] + 10, 17, 4);
-      ctx.fill();
-    }
-    text(label, x, 0, { size: 11, bold: true, color });
-    x += widths[i];
+    const active = i === now;
+    const done = i < now;
+    const accent = i === 1 ? COLORS.alert : COLORS.calm;
+    ctx.fillStyle = active ? (i === 1 ? "rgba(120,20,36,0.82)" : "rgba(16,64,56,0.86)") : "rgba(11,19,17,0.62)";
+    roundRect(x, -13, widths[i], 22, 11);
+    ctx.fill();
+    ctx.strokeStyle = active ? accent : done ? "rgba(217,184,122,0.35)" : "rgba(217,184,122,0.55)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = active ? accent : done ? "#6b7f73" : GOLD;
+    ctx.beginPath();
+    ctx.arc(x + 13, -2, 7, 0, Math.PI * 2);
+    ctx.fill();
+    text(done ? "✓" : `${["I", "II", "III"][i]}`, x + 13, 1.5, { size: done ? 10 : 8, bold: true, serif: !done, align: "center", color: "#0b1311" });
+    text(label, x + 25, 2, { size: 11, bold: true, color: active ? "#ffffff" : done ? "#7d8a80" : GOLD_LIGHT });
     if (i < steps.length - 1) {
-      text(sep, x, 0, { size: 11, bold: true, color: "#475569" });
-      x += sepW;
+      ctx.fillStyle = "rgba(217,184,122,0.6)";
+      ctx.fillRect(x + widths[i] + 3, -2, gap - 6, 1);
     }
+    x += widths[i] + gap;
   });
   ctx.restore();
 }
 
 /** Reminder for sample runs: the one key that shows off the whole mechanic. */
+/** Reminder for sample runs: the one key that shows off the whole mechanic. */
 function drawSampleChip() {
   const label = mock.panicking ? "PANIC · let go of P to calm down" : "SAMPLE RUN · hold P to act out panic";
-  ctx.font = "bold 13px ui-monospace, \"Cascadia Mono\", Consolas, monospace";
+  ctx.font = `bold 13px ${SANS}`;
   const w = ctx.measureText(label).width + 28;
-  ctx.fillStyle = "rgba(9,17,14,0.72)";
-  roundRect(20, H - 50, w, 30, 6);
-  ctx.fill();
-  ctx.strokeStyle = mock.panicking ? COLORS.alert : COLORS.camera;
-  ctx.lineWidth = 1;
-  ctx.stroke();
+  panel(20, H - 50, w, 30, 0.84);
+  if (mock.panicking) {
+    ctx.save();
+    ctx.strokeStyle = COLORS.alert;
+    ctx.lineWidth = 1.5;
+    roundRect(20, H - 50, w, 30, 6);
+    ctx.stroke();
+    ctx.restore();
+  }
   text(label, 34, H - 30, { size: 13, bold: true, color: mock.panicking ? COLORS.alert : COLORS.camera });
 }
 
@@ -1340,10 +1755,11 @@ function drawControls() {
   const y = H / 2 - 158;
   const chaseView = state.perspective === "third";
   panel(x, y, 496, signal === mock ? 347 : 321);
-  text("Controls", W / 2, y + 47, { size: 32, bold: true, serif: true, align: "center", color: "#f4e6c7" });
+  titleText("Controls", W / 2, y + 47, 32);
+  drawLaurel(W / 2, y + 60, 200);
   const rows = [
     ["WASD", chaseView ? "Move relative to your view" : "Move"],
-    ["MOUSE / ← →", chaseView ? "Turn (click the game first)" : "Move left / right"],
+    ["MOUSE / ← →", chaseView ? "Swing the view around Iona (click first)" : "Move left / right"],
     ["SHIFT", "Sneak"],
     ["SPACE / F", "Vanish / pulse attack"],
     ["V", "Switch view"],
@@ -1351,7 +1767,7 @@ function drawControls() {
   ];
   rows.forEach(([key, action], index) => {
     const line = y + 83 + index * 28;
-    text(key, x + 42, line, { size: 13, bold: true, color: "#d4af75" });
+    keyCap(key, x + 42, line - 15);
     text(action, x + 174, line, { size: 13 });
   });
   text("Dark arches give cover. Marble columns block sight.", W / 2, y + 249,
@@ -1360,8 +1776,7 @@ function drawControls() {
     text("Sample pulse   hold P panic   [ lower   ] raise", W / 2, y + 273,
       { size: 12, align: "center", color: "#e8a477" });
   }
-  text("H / ESC  RESUME", W / 2, y + (signal === mock ? 310 : 284),
-    { size: 13, align: "center", bold: true, color: "#f4e6c7" });
+  keyLine([{ key: "H" }, { text: "/" }, { key: "ESC" }, { text: "RESUME" }], W / 2, y + (signal === mock ? 310 : 284));
 }
 
 function bar(x, y, w, h, v, color) {
@@ -1373,45 +1788,78 @@ function bar(x, y, w, h, v, color) {
 
 function drawTitle(nowMs) {
   const beat = Math.pow(Math.max(0, Math.sin((nowMs / 1000) * 1.2 * Math.PI * 2)), 8);
+  const x = 110;
+  ctx.save();
+  enterScreen();
+  // logo
   ctx.save();
   ctx.shadowColor = COLORS.player;
-  ctx.shadowBlur = 30 + 30 * beat;
+  ctx.shadowBlur = 26 + 30 * beat;
   ctx.fillStyle = COLORS.player;
-  drawHeart(W / 2, 120, 34 * (1 + 0.15 * beat));
+  drawHeart(x + 22, 128, 22 * (1 + 0.15 * beat));
   ctx.restore();
-  text("HEARTBEAT STEALTH", W / 2, 215, { size: 52, bold: true, align: "center" });
-  text("The guards can't hear your footsteps. They can hear your heart.", W / 2, 252, { size: 18, color: COLORS.dim, align: "center" });
+  text("A ROMAN HEIST FOR YOUR REAL PULSE", x + 58, 136, { size: 13, bold: true, color: GOLD });
+  ctx.save();
+  ctx.shadowColor = "rgba(0,0,0,0.85)";
+  ctx.shadowBlur = 18;
+  ctx.shadowOffsetY = 4;
+  text("HEARTBEAT", x - 4, 230, { size: 84, bold: true, serif: true, color: GOLD_LIGHT });
+  text("STEALTH", x - 2, 312, { size: 84, bold: true, serif: true, color: "#e9cf94" });
+  ctx.restore();
+  ctx.fillStyle = GOLD;
+  ctx.fillRect(x, 334, 340, 2);
+  text("The guards can't hear your footsteps.", x, 372, { size: 20, serif: true, color: "#efe4cc" });
+  text("They can hear your heart.", x, 400, { size: 20, serif: true, italic: true, color: COLORS.player });
 
-  panel(W / 2 - 360, 285, 720, 270);
-  const lines = [
-    ["Your REAL pulse runs this game (phone camera, Presage SmartSpectra SDK).", COLORS.text],
-    ["", COLORS.text],
-    ["♥  Guards investigate when a heartbeat ring reaches them.", COLORS.player],
-    ["   Faster heart = more rings. Tenser heart = bigger rings.", COLORS.dim],
-    ["◆  Stay calm to charge SHADOW. Hold SPACE to spend it and vanish.", COLORS.calm],
-    ["◆  Tap F to spend Shadow and stun guards on the next beat.", COLORS.core],
-    ["◇  Choose a tarot upgrade after each of the first two levels.", COLORS.camera],
-    ["", COLORS.text],
-    ["Setup: laptop camera (or phone) ~1 m away, face AND chest in view, even light.", COLORS.dim],
+  // primary action as a gold button
+  const noCamera = live.serverMissing || isSample() || !live.phoneAlive();
+  const label = noCamera ? "PLAY" : "CALIBRATE & PLAY";
+  const bw = 300;
+  const by = 438;
+  const glow = 0.5 + 0.5 * Math.sin(nowMs / 380);
+  ctx.save();
+  ctx.shadowColor = `rgba(244,214,150,${0.35 + 0.35 * glow})`;
+  ctx.shadowBlur = 18 + 10 * glow;
+  const fill = ctx.createLinearGradient(x, by, x, by + 54);
+  fill.addColorStop(0, "#f1d796");
+  fill.addColorStop(1, "#b98b45");
+  ctx.fillStyle = fill;
+  roundRect(x, by, bw, 54, 8);
+  ctx.fill();
+  ctx.restore();
+  ctx.strokeStyle = "#fff3cf";
+  ctx.lineWidth = 1;
+  roundRect(x + 3, by + 3, bw - 6, 48, 6);
+  ctx.stroke();
+  text(label, x + 24, by + 35, { size: 22, bold: true, serif: true, color: "#2a1a0c" });
+  keyCap("ENTER", x + bw - 82, by + 16);
+  text(noCamera ? "No camera on: a sample pulse stands in. Hold P in game to act out panic."
+    : "No camera? Press T for a sample run. Hold P in game to act out panic.", x, by + 82, { size: 13, color: "#d8b4fe" });
+
+  // how it plays, in four lines
+  const rows = [
+    ["♥", "Guards investigate when a heartbeat ring reaches them. Faster, tenser heart: bigger rings.", COLORS.player],
+    ["◆", "Stay calm to charge SHADOW, hold SPACE to vanish.", COLORS.calm],
+    ["◆", "Tap F to stun guards on your next beat.", COLORS.core],
+    ["◇", "Pick a tarot upgrade after each of the first two sites.", "#d8b4fe"],
   ];
-  lines.forEach(([l, c], i) => text(l, W / 2 - 335, 315 + i * 26, { size: 14, color: c }));
-  drawSignalBadge(W / 2 - 335, 580);
-  const bpm = tracker.smoothed;
-  text(bpm ? `pulse ${Math.round(bpm)} bpm` : "no pulse yet", W / 2 + 335, 580, { size: 13, align: "right", color: COLORS.dim });
-  const best = loadBest();
-  if (best) text(`best calm score: ${best}`, W / 2, 580, { size: 13, align: "center", color: COLORS.calm });
+  rows.forEach(([icon, line, color], i) => {
+    const y = 572 + i * 26;
+    text(icon, x + 6, y, { size: 15, bold: true, align: "center", color });
+    text(line, x + 24, y, { size: 14, color: "#e7dcc4", maxWidth: 520 });
+  });
+  text("Setup: laptop camera (or phone) ~1 m away, face AND chest in view, even light.", x, 690, { size: 12, color: "#a8b5aa" });
 
-  const blink = Math.sin(nowMs / 300) > 0;
-  if (live.serverMissing || isSample()) {
-    // Static web demo, or the sample pulse already chosen: no game server, so no phone. The sample run is the whole offer.
-    if (blink) text("Press ENTER for a sample run", W / 2, 624, { size: 22, bold: true, align: "center", color: COLORS.calm });
-    text("No camera needed. Hold P in game to act out panic and watch the guards react.", W / 2, 652, { size: 14, align: "center", color: COLORS.camera });
-  } else {
-    if (blink) text("Press ENTER to calibrate with your camera", W / 2, 624, { size: 22, bold: true, align: "center", color: COLORS.calm });
-    text("No camera? Press T for a sample run. Hold P in game to act out panic.", W / 2, 652, { size: 14, align: "center", color: COLORS.camera });
-  }
-  text("Entertainment and wellness only. Not a medical device. Camera video never leaves the SDK.", W / 2, 682, { size: 12, align: "center", color: COLORS.dim });
-  text("N: mute   M: switch to the sample pulse without starting", W / 2, 704, { size: 11, align: "center", color: "#475569" });
+  // footer
+  drawSignalBadge(x, 738);
+  const bpm = tracker.smoothed;
+  const best = loadBest();
+  text(`${bpm ? `pulse ${Math.round(bpm)} bpm` : "no pulse yet"}${best ? `   ·   best calm score ${best}` : ""}`, x + 330, 738,
+    { size: 13, color: COLORS.calm });
+  keyLineLeft([{ key: "N" }, { text: "MUTE" }, { text: "·" }, { key: "M" }, { text: "SAMPLE PULSE WITHOUT STARTING" }], x, 772);
+  text("Entertainment and wellness only. Not a medical device. Camera video never leaves the SDK.", W - 40, H - 22,
+    { size: 11, align: "right", color: "#8a978d" });
+  ctx.restore();
 }
 
 function drawCalibration() {
@@ -1422,6 +1870,8 @@ function drawCalibration() {
   const k = inhale ? cyc / 4 : 1 - (cyc - 4) / 6;
   const r = 60 + 70 * easeInOut(k);
   ctx.save();
+  enterScreen();
+  ctx.save();
   ctx.shadowColor = COLORS.calm;
   ctx.shadowBlur = 40;
   ctx.strokeStyle = COLORS.calm;
@@ -1431,7 +1881,8 @@ function drawCalibration() {
   ctx.stroke();
   ctx.restore();
   text(inhale ? "breathe in" : "breathe out", W / 2, 298, { size: 20, align: "center", color: COLORS.calm });
-  text("CALIBRATING YOUR BASELINE", W / 2, 90, { size: 30, bold: true, align: "center" });
+  titleText("CALIBRATING YOUR BASELINE", W / 2, 90, 30);
+  drawLaurel(W / 2, 104, 220);
   text("Sit still, face and chest in view of the camera. The first reading takes about 12 s.", W / 2, 124, { size: 15, align: "center", color: COLORS.dim });
   const secs = calibrationSeconds();
   bar(W / 2 - 250, 470, 500, 10, t / secs, COLORS.calm);
@@ -1446,25 +1897,131 @@ function drawCalibration() {
   }
   if (state.calibrationOk) text("Baseline locked. Starting...", W / 2, 680, { size: 16, align: "center", color: COLORS.calm });
   text("Esc: back", W / 2, 705, { size: 11, align: "center", color: "#475569" });
-}
-
-function drawIntro() {
-  const a = Math.min(1, state.modeTime * 3) * Math.min(1, (4 - state.modeTime) * 3);
-  ctx.save();
-  ctx.globalAlpha = Math.max(0, a);
-  ctx.fillStyle = "rgba(4,6,12,0.75)";
-  ctx.fillRect(0, H / 2 - 90, W, 180);
-  text(level.name.toUpperCase(), W / 2, H / 2 - 20, { size: 46, bold: true, align: "center" });
-  text(level.tip, W / 2, H / 2 + 22, { size: 18, align: "center", color: COLORS.calm });
-  text("ENTER  START    ·    H  HELP", W / 2, H / 2 + 60, { size: 12, align: "center", color: COLORS.dim });
   ctx.restore();
 }
 
+const CHAPTER_FLAVOUR = [
+  "A villa garden of colonnades, hedges and shade.",
+  "Steam, mosaics and still water under watching eyes.",
+  "Gold, torchlight and only one way out.",
+];
+const ROMAN = ["I", "II", "III", "IV", "V"];
+
+/** Between levels: letterbox bars, a chapter title on the left and a framed map preview on the right. */
+function drawIntro() {
+  const t = state.modeTime;
+  const inK = easeOut(clamp(t / 0.45, 0, 1));
+  const outK = easeOut(clamp((4 - t) / 0.35, 0, 1));
+  const k = Math.min(inK, outK);
+  // darken the world and slide in cinema bars
+  ctx.fillStyle = `rgba(4,8,7,${0.62 * k})`;
+  ctx.fillRect(0, 0, W, H);
+  const bar = 78 * k;
+  ctx.fillStyle = "#020403";
+  ctx.fillRect(0, 0, W, bar);
+  ctx.fillRect(0, H - bar, W, bar);
+  ctx.fillStyle = `rgba(217,184,122,${0.6 * k})`;
+  ctx.fillRect(0, bar, W, 1);
+  ctx.fillRect(0, H - bar - 1, W, 1);
+
+  ctx.save();
+  ctx.globalAlpha = k;
+  const slide = (1 - inK) * 40;
+  // left: chapter title
+  const lx = 120 - slide;
+  text(`CHAPTER ${ROMAN[state.levelIndex] ?? state.levelIndex + 1}`, lx, 250, { size: 15, bold: true, color: GOLD });
+  ctx.save();
+  ctx.shadowColor = "rgba(0,0,0,0.8)";
+  ctx.shadowBlur = 14;
+  text(level.name.replace(/^\d+ · /, ""), lx, 312, { size: 54, bold: true, serif: true, color: GOLD_LIGHT });
+  ctx.restore();
+  ctx.fillStyle = GOLD;
+  ctx.fillRect(lx, 332, 260 * inK, 2);
+  text(CHAPTER_FLAVOUR[state.levelIndex] ?? "", lx, 366, { size: 18, serif: true, color: "#e7dcc4" });
+  const steps = ["Steal the core", "Survive the alarm", "Reach the exit"];
+  steps.forEach((label, i) => {
+    const y = 420 + i * 34;
+    const appear = clamp((t - 0.35 - i * 0.12) / 0.3, 0, 1);
+    ctx.save();
+    ctx.globalAlpha = k * appear;
+    ctx.fillStyle = i === 1 ? "rgba(120,20,36,0.9)" : "rgba(16,64,56,0.9)";
+    ctx.beginPath();
+    ctx.arc(lx + 12, y - 5, 12, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = GOLD;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    text(ROMAN[i], lx + 12, y - 1, { size: 11, bold: true, serif: true, align: "center", color: GOLD_LIGHT });
+    text(label, lx + 36, y, { size: 17, color: GOLD_LIGHT });
+    ctx.restore();
+  });
+  text(`Tip: ${level.tip}`, lx, 548, { size: 14, color: COLORS.calm, maxWidth: 520 });
+  keyLineLeft([{ key: "ENTER" }, { text: "BEGIN" }, { text: "·" }, { key: "H" }, { text: "CONTROLS" }], lx, 600);
+
+  // right: framed map preview with the route markers
+  const mw = 470;
+  const mh = mw * WORLD_H / W;
+  const mx = W - mw - 110 + slide;
+  const my = H / 2 - mh / 2 - 10;
+  panel(mx - 14, my - 14, mw + 28, mh + 28, 0.9);
+  ctx.save();
+  roundRect(mx, my, mw, mh, 4);
+  ctx.clip();
+  ctx.drawImage(terrain, mx, my, mw, mh);
+  const sx = mw / W;
+  const sy = mh / WORLD_H;
+  const pulse = 0.5 + 0.5 * Math.sin(t * 5);
+  for (const [pt, color, label] of [[level.start, COLORS.player, "YOU"], [level.core, COLORS.core, "CORE"], [level.exit, COLORS.exit, "EXIT"]]) {
+    const px = mx + pt.x * sx;
+    const py = my + pt.y * sy;
+    ctx.fillStyle = color;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 10 + 8 * pulse;
+    ctx.beginPath();
+    ctx.arc(px, py, 5 + 2 * pulse, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    text(label, px, py - 11, { size: 10, bold: true, align: "center", color });
+  }
+  ctx.restore();
+  text("THE SITE", mx + mw / 2, my - 24, { size: 12, bold: true, serif: true, align: "center", color: GOLD });
+  ctx.restore();
+}
+
+function easeOut(k) {
+  return 1 - (1 - k) ** 3;
+}
+
+/** keyLine, but starting at x instead of centred. */
+function keyLineLeft(parts, x, y) {
+  ctx.save();
+  ctx.font = `bold 12px ${SANS}`;
+  const widths = parts.map((p) => (p.key ? keyCapWidth(p.key) : ctx.measureText(p.text).width));
+  ctx.restore();
+  keyLine(parts, x + (widths.reduce((a, b) => a + b, 0) + 8 * (parts.length - 1)) / 2, y);
+}
+
+/** The "SPOTTED" banner: a crimson band with gold edge lines and a big serif title. */
 function drawBanner(title, sub, color) {
-  ctx.fillStyle = "rgba(4,6,12,0.6)";
-  ctx.fillRect(0, H / 2 - 70, W, 140);
-  text(title, W / 2, H / 2, { size: 54, bold: true, align: "center", color });
-  text(sub, W / 2, H / 2 + 40, { size: 16, align: "center", color: COLORS.text });
+  const top = H / 2 - 80;
+  const bottom = H / 2 + 80;
+  ctx.save();
+  enterScreen();
+  const band = ctx.createLinearGradient(0, top, 0, bottom);
+  band.addColorStop(0, "rgba(150,26,44,0.94)");
+  band.addColorStop(1, "rgba(92,12,28,0.94)");
+  ctx.fillStyle = band;
+  ctx.fillRect(0, top, W, bottom - top);
+  const edge = ctx.createLinearGradient(0, 0, W, 0);
+  edge.addColorStop(0, "rgba(217,184,122,0)");
+  edge.addColorStop(0.5, GOLD);
+  edge.addColorStop(1, "rgba(217,184,122,0)");
+  ctx.fillStyle = edge;
+  ctx.fillRect(0, top, W, 2);
+  ctx.fillRect(0, bottom - 2, W, 2);
+  titleText(title, W / 2, H / 2 - 2, 60, color, 18);
+  text(sub, W / 2, H / 2 + 42, { size: 16, align: "center", color: COLORS.text });
+  ctx.restore();
 }
 
 function drawClear() {
@@ -1482,7 +2039,7 @@ function drawClear() {
   const cardsCenter = W / 2 + 15;
   const focusX = cardsCenter + (state.tarotFocus - 1) * 262;
   const glow = ctx.createRadialGradient(focusX, 390, 105, focusX, 390, 265);
-  glow.addColorStop(0, "rgba(218,237,181,0.35)");
+  glow.addColorStop(0, `rgba(218,237,181,${0.35 * cardDeal(state.tarotFocus).reveal})`);
   glow.addColorStop(1, "rgba(218,237,181,0)");
   ctx.fillStyle = glow;
   ctx.fillRect(focusX - 265, 125, 530, 530);
@@ -1494,13 +2051,41 @@ function drawClear() {
   ctx.restore();
   const cur = state.cur;
   ctx.fillStyle = "rgba(26,55,47,0.87)";
-  roundRect(W / 2 - 156, 92, 312, 32, 7);
+  roundRect(W / 2 - 200, 92, 400, 32, 7);
   ctx.fill();
-  text(`CALM ${cur.score}   ·   SPOTTED ${cur.caught}×   ·   INTEL ${cur.intel}/${cur.intelTotal}`,
+  const tally = easeOut(clamp(state.modeTime / 0.9, 0, 1));
+  text(`CALM ${Math.round(cur.score * tally)}   ·   SPOTTED ${cur.caught}×   ·   INTEL ${cur.intel}/${cur.intelTotal}   ·   ${Math.round(cur.time * tally)} s`,
     W / 2, 112, { size: 12, align: "center", color: "#fff0d4" });
+  drawRankStamp(rankLetter(cur.score), W / 2 + 268, 92, 34, 0.95);
   state.tarotOffer.forEach((card, index) => {
     const focused = index === state.tarotFocus;
-    drawTarotCard(card, index, cardsCenter + (index - 1) * 262, focused ? 135 : 182, focused);
+    const { rise, reveal } = cardDeal(index);
+    if (rise <= 0) return;
+    if (state.cardsDealt && !state.cardsDealt[index]) {
+      state.cardsDealt[index] = true;
+      sound.cardDeal();
+    }
+    const x = cardsCenter + (index - 1) * 262;
+    const height = focused ? 490 : 445;
+    const bob = Math.sin(state.modeTime * 1.8 + index * 1.3) * 4 * reveal;
+    const y = (focused ? 135 : 182) + (1 - rise) * 640 + bob;
+    // Flip: the back narrows to an edge, then the face widens out of it.
+    const squeeze = Math.max(0.02, Math.abs(Math.cos(reveal * Math.PI)));
+    const tilt = (1 - rise) * (index - 1) * 0.35;
+    ctx.save();
+    ctx.translate(x, y + height / 2);
+    ctx.rotate(tilt);
+    ctx.scale(squeeze, 1);
+    ctx.translate(-x, -(y + height / 2));
+    if (reveal < 0.5) drawTarotBack(x, y, focused ? 122 : 111, height);
+    else drawTarotCard(card, index, x, y, focused);
+    ctx.restore();
+    if (reveal >= 0.5 && !state.cardsRevealed?.[index]) {
+      if (state.cardsRevealed) state.cardsRevealed[index] = true;
+      sound.cardFlip();
+      fx.burst(x, y + height / 2, "#fff0b8", 36, { speed: 260, gravity: 120, size: 2.8, life: 1.1 });
+      fx.ring(x, y + height / 2, "#f6e8a6", { radius: 200, life: 0.6, width: 4 });
+    }
   });
 
   ctx.fillStyle = "rgba(26,55,47,0.87)";
@@ -1524,6 +2109,62 @@ function drawClear() {
     { size: 14, align: "right", color: COLORS.text });
   text(`NEXT  /  ${LEVELS[state.levelIndex + 1].name}`, W - 76, 765,
     { size: 13, align: "right", color: "#d9b87a" });
+}
+
+/** How far card `index` has flown in (rise) and turned face up (reveal), both 0..1. */
+function cardDeal(index) {
+  const t = state.modeTime - 0.15 - index * CARD_DEAL;
+  const lift = clamp(t / 0.55, 0, 1);
+  const back = 1.70158; // ease-out-back: overshoots a little, then settles
+  const rise = lift === 0 ? 0 : 1 + (back + 1) * (lift - 1) ** 3 + back * (lift - 1) ** 2;
+  return { rise, reveal: clamp((t - 0.45) / 0.35, 0, 1) };
+}
+
+/** Gold motes drifting up around the focused card once the deal has finished. */
+function updateCardSparkle(dt) {
+  if (!state.tarotOffer.length || cardDeal(state.tarotFocus).reveal < 1) return;
+  const x = W / 2 + 15 + (state.tarotFocus - 1) * 262;
+  if (Math.random() < dt * 18) fx.mote(x + (Math.random() - 0.5) * 260, 140 + Math.random() * 480, "#f6e8a6");
+}
+
+/** The face-down side of a tarot card: deep green, gold border, a sun mark. */
+function drawTarotBack(x, y, half, height) {
+  ctx.save();
+  const body = ctx.createLinearGradient(x - half, y, x + half, y + height);
+  body.addColorStop(0, "#2d5a4d");
+  body.addColorStop(0.5, "#173a32");
+  body.addColorStop(1, "#24493f");
+  ctx.shadowColor = "#0d201b";
+  ctx.shadowBlur = 16;
+  ctx.fillStyle = body;
+  tarotFrame(x, y, half, height);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = "#d9b87a";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.strokeStyle = "rgba(217,184,122,0.55)";
+  ctx.lineWidth = 1;
+  tarotFrame(x, y + 14, half - 14, height - 28);
+  ctx.stroke();
+  const cy = y + height / 2;
+  ctx.strokeStyle = "#e9cf94";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(x, cy, 34, 0, Math.PI * 2);
+  ctx.stroke();
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.moveTo(x + Math.cos(a) * 42, cy + Math.sin(a) * 42);
+    ctx.lineTo(x + Math.cos(a) * (i % 2 ? 54 : 64), cy + Math.sin(a) * (i % 2 ? 54 : 64));
+    ctx.stroke();
+  }
+  ctx.fillStyle = "#e9cf94";
+  ctx.beginPath();
+  ctx.arc(x, cy, 6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
 }
 
 function drawTarotCard(card, index, x, y, focused) {
@@ -1674,27 +2315,48 @@ function drawTarotArt(card, x, y, width, height = width) {
 }
 
 function drawWin() {
-  ctx.fillStyle = "rgba(4,6,12,0.88)";
+  ctx.fillStyle = "rgba(4,8,7,0.9)";
   ctx.fillRect(-20, -100, W + 40, H + 200);
   const score = totalScore();
-  text("YOU GOT OUT", W / 2, 60, { size: 40, bold: true, align: "center", color: COLORS.exit });
-  text(`CALM SCORE ${score}  ·  ${calmRank(score)}`, W / 2, 110, { size: 30, bold: true, align: "center", color: COLORS.calm });
-  const rows = state.levelStats.map((s) => `${s.name}: ${s.score}  (spotted ${s.caught}x, intel ${s.intel}/${s.intelTotal}, ${s.time.toFixed(0)} s)`);
-  rows.forEach((r, i) => text(r, W / 2, 146 + i * 22, { size: 14, align: "center" }));
-  text(`baseline ${tracker.calibratedBaseline ? Math.round(tracker.calibratedBaseline) : "--"} bpm at calibration, ${tracker.baseline ? Math.round(tracker.baseline) : "--"} at the end   ·   best ever ${loadBest()}`, W / 2, 222, { size: 12, align: "center", color: COLORS.dim });
-
+  ctx.save();
+  enterScreen();
+  titleText("YOU GOT OUT", W / 2, 62, 44);
+  drawLaurel(W / 2, 80, 300);
+  text(`Overall calm ${score}  ·  ${calmRank(score)}`, W / 2, 110, { size: 20, serif: true, align: "center", color: COLORS.calm });
+  drawRankStamp(rankLetter(score), W / 2 + 300, 70, 38, 0.6);
+  const cardW = 330;
+  const gap = 26;
+  const startX = W / 2 - (cardW * 3 + gap * 2) / 2;
+  state.levelStats.slice(0, 3).forEach((st, i) => {
+    const x = startX + i * (cardW + gap);
+    const y = 136;
+    const appear = easeOut(clamp((state.modeTime - 0.2 - i * 0.15) / 0.35, 0, 1));
+    ctx.save();
+    ctx.globalAlpha *= appear;
+    ctx.translate(0, (1 - appear) * 20);
+    panel(x, y, cardW, 96, 0.88);
+    text(`${ROMAN[i]} · ${st.name.replace(/^\d+ · /, "")}`, x + 18, y + 28, { size: 16, bold: true, serif: true, color: GOLD_LIGHT });
+    text(`calm ${st.score}   spotted ${st.caught}×   intel ${st.intel}/${st.intelTotal}   ${st.time.toFixed(0)} s`, x + 18, y + 56, { size: 12, color: "#d8cdb4" });
+    const letter = rankLetter(st.score);
+    text(letter, x + cardW - 26, y + 66, { size: 44, bold: true, serif: true, align: "right", color: RANK_COLORS[letter] });
+    ctx.restore();
+  });
+  text(`baseline ${tracker.calibratedBaseline ? Math.round(tracker.calibratedBaseline) : "--"} bpm at calibration, ${tracker.baseline ? Math.round(tracker.baseline) : "--"} at the end   ·   best ever ${loadBest()}`, W / 2, 262, { size: 12, align: "center", color: COLORS.dim });
+  panel(80, 278, W - 160, 400, 0.6);
   drawRunChart(ctx, {
     x: 100,
-    y: 240,
+    y: 290,
     w: W - 200,
-    h: 400,
+    h: 376,
     history: tracker.history.filter((h) => h.tMs >= state.runStartMs - 500 && h.tMs <= state.runEndMs + 500),
     baseline: tracker.calibratedBaseline,
     startMs: state.runStartMs,
     endMs: state.runEndMs,
     events: state.events.filter((e) => e.label !== "heard"),
   });
-  text("Your pulse through the whole run (SDK readings, smoothed). ENTER to play again.", W / 2, 670, { size: 14, align: "center", color: COLORS.dim });
+  text("Your pulse through the whole run (SDK readings, smoothed).", W / 2, 706, { size: 13, align: "center", color: COLORS.dim });
+  keyLine([{ key: "ENTER" }, { text: "PLAY AGAIN" }], W / 2, 744);
+  ctx.restore();
 }
 
 function easeInOut(k) {

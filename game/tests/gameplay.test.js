@@ -92,7 +92,7 @@ test("a queued attack plays on the wave's beat, renders a stunned guard, and lea
     "sneaking uses its own animation row");
   keys.delete("w");
   keys.delete("shift");
-  step(0.02);
+  step(0.4); // speed eases out over a moment before she stands still
   assert.ok(artDraws.at(-1)[0].src.endsWith("/assets/iona-idle.png"));
   press("v");
   assert.equal(state.perspective, "overhead");
@@ -132,7 +132,11 @@ test("a queued attack plays on the wave's beat, renders a stunned guard, and lea
   assert.equal(state.tarotFocus, 1);
   assert.match(stageDraws.at(-1)[0].src, /\/assets\/tarot-stage\.png$/);
   assert.deepEqual(stageDraws.at(-1).slice(1), [0, 0, 1280, 844]);
-  assert.equal(artDraws.length, 3);
+  artDraws.length = 0;
+  step(0.02);
+  assert.equal(artDraws.length, 0, "the cards are dealt in, not shown all at once");
+  step(1.5);
+  assert.equal(artDraws.length, 3, "after the deal all three cards are face up");
   state.tarotOffer.forEach((card, index) => {
     const cell = TAROT.indexOf(card);
     const [image, x, y, width, height, , , cardWidth, cardHeight] = artDraws[index];
@@ -166,6 +170,9 @@ test("a queued attack plays on the wave's beat, renders a stunned guard, and lea
   press("arrowleft");
   assert.equal(state.tarotFocus, 2);
   const quickPick = state.tarotOffer[0];
+  press("1");
+  assert.equal(state.levelIndex, 1, "a face-down card cannot be picked yet");
+  step(1.5); // let the three cards deal in and turn over
   press("1");
   assert.equal(state.levelIndex, 2);
   assert.deepEqual(state.tarot, [chosen, quickPick]);

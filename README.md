@@ -102,6 +102,11 @@ from `SMARTSPECTRA_API_KEY` or `presage.apiKey` in `phone-app/local.properties`.
 cameras, it lists them; pick one with `CAMERA=1 npm start`. SDK telemetry is switched off.
 The HUD then says **LIVE · SmartSpectra · laptop camera**.
 
+The SDK only sends readings once it sees you **down to mid-chest**, not just your face: sit back
+about 1 m or tilt the screen back, with light in front of you. Until then the window repeats the
+SDK's hint every 10 s. The helper measures pulse only by default (`BREATHING=1 npm start` adds
+breathing, which the game does not use yet).
+
 ### 1b. Phone app (camera on a stand, away from the screen)
 
 ```bash
@@ -144,7 +149,7 @@ lamps, sit fairly still. The first pulse value takes about 12 seconds.
 
 ## Controls
 
-`WASD` moves relative to your view · click the game, then move the **mouse** to turn (or `←` / `→`) ·
+`WASD` moves relative to your view · click the game, then move the **mouse** (or `←` / `→`) to swing the view around Iona: she stays in the centre and the camera orbits her ·
 `V` toggles overhead view ·
 `Shift` sneak · `Space` vanish · `F` pulse attack · `1`–`3` choose tarot · `N` mute · `Esc` back to title.
 Sample run only: hold `P` to act out panic.

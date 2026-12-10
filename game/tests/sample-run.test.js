@@ -35,7 +35,7 @@ test("the sample pulse feeds the tracker like the phone does", () => {
   assert.ok(tracker.smoothed > 60 && tracker.smoothed < 85);
 });
 
-test("T starts a short sample calibration, then the HUD tracks the three level steps", async () => {
+test("with no camera sending, Enter starts a short sample calibration, then the HUD tracks the three level steps", async () => {
   const gradient = { addColorStop() {} };
   const context = new Proxy({
     createRadialGradient: () => gradient,
@@ -56,7 +56,7 @@ test("T starts a short sample calibration, then the HUD tracks the three level s
   await import("../public/src/game.js");
   const hb = browser.__hb;
   assert.equal(hb.state.mode, "title");
-  hb.press("t");
+  hb.press("enter"); // no camera has sent anything, so this is the same as T
   assert.equal(hb.state.mode, "calibrate");
   assert.ok(hb.sample, "the sample pulse is in use");
   hb.step(9);

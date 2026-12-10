@@ -29,7 +29,18 @@ export class Guard {
     this.alertFlash = 0;
     this.speedBoost = 1;
     this.stunned = 0;
+    this.aware = 0;
     this.dormant = this.startsDormant;
+  }
+
+  /** Awareness 0..1 rises while the player is seen and decays after; investigating keeps a floor. */
+  noticeStep(seen, rate, dt) {
+    if (seen > 0) {
+      this.aware = Math.min(1, this.aware + rate * dt);
+    } else {
+      const floor = this.state === "investigate" ? 0.3 : 0;
+      this.aware = Math.max(floor, this.aware - 0.35 * dt);
+    }
   }
 
   stun(seconds) {
@@ -147,12 +158,23 @@ export class Camera {
     this.angle = this.base;
     this.state = "camera";
     this.alertFlash = 0;
+    this.aware = 0;
     this.dormant = false;
   }
 
   reset() {
     this.t = 0;
     this.alertFlash = 0;
+    this.aware = 0;
+  }
+
+  /** Awareness 0..1 rises while the player is seen and decays after; a camera has no floor. */
+  noticeStep(seen, rate, dt) {
+    if (seen > 0) {
+      this.aware = Math.min(1, this.aware + rate * dt);
+    } else {
+      this.aware = Math.max(0, this.aware - 0.35 * dt);
+    }
   }
 
   get fov() {

@@ -32,8 +32,10 @@ export const LEVELS = [
       "################################",
     ],
     guards: [
-      { path: [[3, 3], [3, 9], [13, 9], [3, 9]], wait: 1.2 },
-      { path: [[9, 2], [15, 2], [15, 6], [9, 6]], wait: 0.8 },
+      // The start room is left empty, and the garden guard's loop is timed so that walking
+      // straight in at a normal pace meets him walking away, not head-on.
+      { path: [[3, 9], [13, 9]], wait: 1.2 },
+      { path: [[15, 6], [15, 2], [9, 2], [9, 6]], wait: 0.8 },
       { path: [[19, 2], [29, 2], [29, 5], [19, 5]], wait: 1.0 },
       { path: [[26, 9], [29, 9], [29, 11], [24, 11], [16, 9]], wait: 1.0 },
       { path: [[19, 13], [30, 13], [30, 14], [19, 14]], wait: 1.4 },

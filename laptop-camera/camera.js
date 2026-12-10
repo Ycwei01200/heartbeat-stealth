@@ -67,7 +67,7 @@ const HINTS = {
   [ValidationCode.kFaceSizeOutOfRange]: "Move a little closer or further away",
   [ValidationCode.kTooDark]: "Too dark: add light in front of you",
   [ValidationCode.kTooBright]: "Too bright: avoid light behind or straight into the camera",
-  [ValidationCode.kChestNotVisible]: "Tilt the screen back so your chest is in view",
+  [ValidationCode.kChestNotVisible]: "Chest not in view: sit back about 1 m, or tilt the screen back, so the camera sees you down to mid-chest",
   [ValidationCode.kCameraTuning]: "Camera is adjusting, hold still",
   [ValidationCode.kFrameRateTooLow]: "Camera frame rate too low: close other camera apps",
   [ValidationCode.kExcessiveMotion]: "Hold still for a moment",
@@ -80,7 +80,9 @@ const HINTS = {
 
 const sdk = new SmartSpectraSDK({
   apiKey: key,
-  requestedMetrics: [...cardioMetrics, ...breathingMetrics],
+  // Pulse only by default: the game does not use breathing yet. BREATHING=1 adds it.
+  // Either way the SDK waits until it sees you down to mid-chest before sending readings.
+  requestedMetrics: process.env.BREATHING === "1" ? [...cardioMetrics, ...breathingMetrics] : [...cardioMetrics],
   enableTelemetry: false,
 });
 
@@ -115,6 +117,7 @@ sdk.on("metrics", (buf) => {
   for (const s of m?.cardio?.pulseRate ?? []) {
     if (ts(s) > lastPulseTs && s.value > 0) {
       lastPulseTs = ts(s);
+      gotPulse = true;
       process.stdout.write(`\rpulse ${s.value.toFixed(1)} bpm  (SDK confidence ${(s.confidence ?? 0).toFixed(2)})   `);
       send({ type: "pulse", bpm: s.value, confidence: s.confidence ?? null, t: lastPulseTs });
     }
@@ -126,6 +129,13 @@ sdk.on("metrics", (buf) => {
     }
   }
 });
+
+// While the SDK keeps holding readings back for the same reason, repeat the hint every
+// 10 s so the window never looks frozen.
+let gotPulse = false;
+setInterval(() => {
+  if (!gotPulse && lastHint) console.log(`Still waiting: ${lastHint}`);
+}, 10000).unref();
 
 sdk.on("error", (code, message, retryable) => {
   console.error(`\nSmartSpectra error ${code}: ${message}${retryable ? " (the SDK will retry)" : ""}`);

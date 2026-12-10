@@ -1,7 +1,7 @@
-// Movement: the round collision body, corner assist, corridor centring, camera auto-align
-// and mouse steering, driven through the real game loop.
+// Movement: the round collision body, corner assist, corridor centring and mouse orbit turning, driven through the real game loop.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { chaseDistance } from "../public/src/first-person.js";
 
 const listeners = {};
 const gradient = { addColorStop() {} };
@@ -76,24 +76,90 @@ test("the player never ends up inside a wall, even pushing straight into corners
   }
 });
 
-test("walking straight on a slightly crooked heading settles the camera along the corridor", () => {
-  startLevel(0);
-  const p = hb.state.player;
-  p.heading = 0.3; // 17° off the corridor
-  walk(2, "w");
-  assert.ok(Math.abs(p.heading) < 0.05, `heading still ${p.heading.toFixed(3)}`);
-  p.heading = 0.9; // a deliberate diagonal look is left alone
-  hb.step(0.1);
-  assert.equal(p.heading, 0.9);
-});
-
-test("with the pointer locked, moving the mouse turns the camera", () => {
+test("with the pointer locked, moving the mouse swings the view smoothly around Iona", () => {
   startLevel(0);
   const p = hb.state.player;
   p.heading = 0;
+  const at = { x: p.x, y: p.y };
   document.pointerLockElement = canvas;
   for (const fn of listeners.mousemove ?? []) fn({ movementX: 100 });
   hb.step(1 / 30);
+  assert.ok(p.heading > 0.01 && p.heading < 0.1, `the turn is spread over frames, not one jump (${p.heading})`);
+  hb.step(0.5);
   document.pointerLockElement = null;
-  assert.ok(Math.abs(p.heading - 0.35) < 0.02, `heading ${p.heading}`);
+  assert.ok(Math.abs(p.heading - 0.14) < 0.01, `heading ${p.heading}`);
+  assert.deepEqual({ x: p.x, y: p.y }, at, "turning does not move her: she is the pivot");
 });
+
+test("nothing but the player turns the view: walking never rotates it back", () => {
+  startLevel(0);
+  const p = hb.state.player;
+  p.heading = 0.3;
+  walk(2, "w");
+  assert.equal(p.heading, 0.3);
+});
+
+test("the chase camera eases back out after a wall behind Iona, instead of jumping", () => {
+  startLevel(0);
+  const p = hb.state.player;
+  p.heading = [0, 1, 2, 3].map((q) => (q * Math.PI) / 2)
+    .sort((a, b) => chaseDistance(hb.level, { ...p, heading: b }) - chaseDistance(hb.level, { ...p, heading: a }))[0];
+  const room = chaseDistance(hb.level, p);
+  assert.ok(room > 40, `test needs room behind (${room})`);
+  p.camDist = 10;
+  hb.step(1 / 30);
+  assert.ok(p.camDist < 25, `moved out gradually (${p.camDist})`);
+  hb.step(2);
+  assert.ok(p.camDist > room - 5, `and gets there (${p.camDist} of ${room})`);
+});
+
+test("level 1 opens calmly: walking straight to the core at a normal pace is not spotted", () => {
+  hb.loadLevel(0);
+  hb.step(4.5);
+  hb.press("enter");
+  const p = hb.state.player;
+  const start = { x: p.x, y: p.y };
+  for (const g of hb.state.guards) {
+    assert.ok(Math.hypot(g.x - start.x, g.y - start.y) > 200, "no guard in the start room");
+  }
+  const route = hb.level.path(p, hb.level.core);
+  let i = 0;
+  let worst = 0;
+  for (let n = 0; n < 300 && i < route.length && hb.state.mode === "play"; n++) {
+    const w = route[i];
+    if (Math.hypot(w.x - p.x, w.y - p.y) < 14) {
+      i++;
+      continue;
+    }
+    p.heading = Math.atan2(w.y - p.y, w.x - p.x);
+    walk(0.1, "w");
+    worst = Math.max(worst, hb.state.detection);
+  }
+  assert.equal(hb.state.mode, "play");
+  assert.ok(worst < 0.1, `detection reached ${worst.toFixed(2)}`);
+});
+
+for (const level of [0, 1, 2]) {
+  test(`level ${level + 1}: respawning at the core is not an instant second catch`, () => {
+    hb.loadLevel(level);
+    hb.step(4.5);
+    hb.press("enter");
+    const p = hb.state.player;
+    Object.assign(p, { x: hb.level.core.x, y: hb.level.core.y });
+    hb.step(0.5);
+    assert.equal(hb.state.hasCore, true);
+    hb.state.respawnGrace = 0;
+    hb.state.detection = 2; // force a catch right here
+    hb.step(0.05);
+    assert.equal(hb.state.mode, "caught");
+    hb.step(1.9);
+    assert.equal(hb.state.mode, "play");
+    for (const g of hb.state.guards) {
+      if (g.dormant || !("loop" in g)) continue;
+      assert.ok(Math.hypot(g.x - p.x, g.y - p.y) >= 170 || g.sees(p.x, p.y, 1) === 0, "no guard waiting at the checkpoint");
+    }
+    hb.step(2.7); // still inside the grace period (fixed cameras may see you once it ends)
+    assert.equal(hb.state.mode, "play", "standing still through the grace period is safe");
+    assert.equal(hb.state.detection, 0);
+  });
+}

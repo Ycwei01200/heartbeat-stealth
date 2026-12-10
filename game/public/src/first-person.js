@@ -1,5 +1,6 @@
 import { TILE } from "./level.js";
 import { waveRadius } from "./heartbeat.js";
+import { wrapAngle } from "./guard.js";
 
 const VIEW_SPREAD = Math.tan(Math.PI / 5);
 const RAY_COUNT = 640;
@@ -42,15 +43,36 @@ export function castViewRay(level, origin, dx, dy) {
   return { depth: Infinity, tile: "#", vertical: false, seam: 0 };
 }
 
+/** How far behind Iona the chase camera sits when nothing is in the way. */
+export const CHASE_DISTANCE = 84;
+
+/**
+ * How far behind Iona the camera can sit without entering a wall. Probes a narrow fan behind
+ * her, not one line, so the distance changes gradually while the view swings past a corner.
+ */
+export function chaseDistance(level, player) {
+  let clearance = Infinity;
+  for (const spread of [-0.3, 0, 0.3]) {
+    const angle = player.heading + Math.PI + spread;
+    clearance = Math.min(clearance, castViewRay(level, player, Math.cos(angle), Math.sin(angle)).depth);
+  }
+  return Math.max(0, Math.min(CHASE_DISTANCE, clearance - 7));
+}
+
+/**
+ * The chase camera orbits Iona: it always sits on the line straight behind her, so she stays the
+ * centre of every turn. A wall behind her pulls it in closer; it never goes inside a wall.
+ */
 export function getChaseCamera(level, player) {
   const back = toWorldMovement(player.heading, 0, -1);
-  const clearance = castViewRay(level, player, back.x, back.y).depth;
-  const distance = Math.max(0, Math.min(84, clearance - 7));
+  // player.camDist is the smoothed distance from the game loop; never further than the wall allows.
+  const distance = Math.min(chaseDistance(level, player), player.camDist ?? CHASE_DISTANCE);
   return {
     x: player.x + back.x * distance,
     y: player.y + back.y * distance,
     heading: player.heading,
     distance,
+    near: Math.max(8, distance - 2), // guards between the camera and Iona are not drawn
   };
 }
 
@@ -129,23 +151,111 @@ function drawPerspective(ctx, level, camera, objects, width, height, horizon, ar
     }
   }
   const points = objects.map((object) => ({ object, ...relativeToCamera(object, camera, cos, sin) }));
+  const nowMs = performance.now();
   for (const { object, depth, across } of points.sort((a, b) => b.depth - a.depth)) {
-    if (depth < 8 || Math.abs(across) > depth * VIEW_SPREAD + 20) continue;
+    if (depth < camera.near || Math.abs(across) > depth * VIEW_SPREAD + 20) continue;
     const scale = focal / depth;
     const x = width / 2 + across * scale;
     const foot = horizon + CHASE_HEIGHT * scale;
     const half = 18 * scale;
     const first = Math.max(0, Math.floor((x - half) / column));
     const last = Math.min(RAY_COUNT - 1, Math.floor((x + half) / column));
+    let visible = false;
     ctx.save();
     ctx.beginPath();
     for (let i = first; i <= last; i++) {
-      if (depth < distances[i]) ctx.rect(i * column, 0, column + 1, height);
+      if (depth < distances[i]) {
+        ctx.rect(i * column, 0, column + 1, height);
+        visible = true;
+      }
     }
     ctx.clip();
     drawObject(ctx, object, x, foot, scale, art.guard);
     ctx.restore();
+    const watcher = object.kind === "guard" || object.kind === "camera";
+    if (visible && watcher && (object.aware > 0.01 || object.investigating)) {
+      const iconY = foot - (object.kind === "camera" ? 60 : 52) * scale;
+      drawAwarenessIcon(ctx, x, iconY, object.aware ?? 0, Boolean(object.investigating), nowMs);
+    }
   }
+}
+
+const ALERT_YELLOW = [251, 191, 36];
+const ALERT_RED = [244, 63, 94];
+
+function mixAlertColor(t) {
+  const c = ALERT_YELLOW.map((v, i) => Math.round(v + (ALERT_RED[i] - v) * t));
+  return `rgb(${c.join(",")})`;
+}
+
+/** Small awareness badge above a guard or camera: a ring that fills with awareness and a ? or ! glyph. */
+function drawAwarenessIcon(ctx, x, y, aware, investigating, nowMs) {
+  const t = Math.min(1, Math.max(0, aware));
+  const radius = 14;
+  const cy = y + Math.sin(nowMs / 180) * 2;
+  const color = mixAlertColor(t);
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(x, cy, radius, 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(10,14,12,0.85)";
+  ctx.fill();
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = "#d9b87a";
+  ctx.stroke();
+  if (t > 0) {
+    ctx.beginPath();
+    ctx.arc(x, cy, radius - 2, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * t);
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = color;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 8;
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+  }
+  const alarmed = t >= 0.75;
+  ctx.fillStyle = alarmed ? "#f43f5e" : "#fbbf24";
+  ctx.font = "bold 16px sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(alarmed ? "!" : "?", x, cy + 1);
+  ctx.restore();
+}
+
+/**
+ * Chevrons at the screen edge pointing toward watchers that have noticed Iona but are out of view.
+ * Returns how many arrows were drawn.
+ */
+export function drawOffscreenAlerts(ctx, player, watchers, width, height, nowMs) {
+  const halfAngle = Math.atan(VIEW_SPREAD);
+  let drawn = 0;
+  for (const watcher of watchers) {
+    if (!(watcher.aware > 0.02)) continue;
+    const rel = wrapAngle(Math.atan2(watcher.y - player.y, watcher.x - player.x) - player.heading);
+    if (Math.abs(rel) <= halfAngle + 0.05) continue;
+    const aware = Math.min(1, watcher.aware);
+    const ax = width / 2 + Math.sin(rel) * (width / 2 - 70);
+    const ay = height / 2 - Math.cos(rel) * (height / 2 - 70);
+    const size = 18 + 14 * aware;
+    const alpha = Math.min(1, aware * 2) * (0.55 + 0.45 * Math.sin(nowMs / 120));
+    const color = mixAlertColor(aware);
+    ctx.save();
+    ctx.translate(ax, ay);
+    ctx.rotate(rel - Math.PI / 2); // chevron points +x locally, so this points it outward toward the watcher
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = color;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 10;
+    ctx.beginPath();
+    ctx.moveTo(size, 0);
+    ctx.lineTo(-size * 0.5, -size * 0.6);
+    ctx.lineTo(-size * 0.15, 0);
+    ctx.lineTo(-size * 0.5, size * 0.6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+    drawn++;
+  }
+  return drawn;
 }
 
 function drawGround(ctx, level, camera, cos, sin, width, height, horizon, focal, art) {
@@ -211,14 +321,41 @@ function drawPlayerAnimation(ctx, player, distance, width, height, horizon, art,
   const groundY = Math.min(height - 4, horizon + CHASE_HEIGHT * scale) - spriteHeight * 0.035;
   const x = width / 2;
   ctx.save();
-  ctx.fillStyle = "rgba(33,36,27,0.24)";
+  // Larger, softer contact shadow: a flattened radial falloff under the feet.
+  ctx.save();
+  ctx.translate(x, groundY);
+  ctx.scale(1, 0.12);
+  const contact = ctx.createRadialGradient(0, 0, 0, 0, 0, spriteWidth * 0.5);
+  contact.addColorStop(0, "rgba(33,36,27,0.34)");
+  contact.addColorStop(0.55, "rgba(33,36,27,0.16)");
+  contact.addColorStop(1, "rgba(33,36,27,0)");
+  ctx.fillStyle = contact;
   ctx.beginPath();
-  ctx.ellipse(x, groundY, spriteWidth * 0.23, spriteHeight * 0.028, 0, 0, Math.PI * 2);
+  ctx.arc(0, 0, spriteWidth * 0.5, 0, Math.PI * 2);
   ctx.fill();
-  if (invisible) ctx.globalAlpha = 0.38;
+  ctx.restore();
+  if (player.moving) drawDustPuffs(ctx, player.stride, x, groundY, spriteWidth, spriteHeight);
+  if (invisible) {
+    ctx.globalAlpha = 0.38;
+    ctx.shadowColor = "rgba(94,234,212,0.9)";
+    ctx.shadowBlur = 18 + 4 * Math.sin(performance.now() / 180);
+  }
   ctx.drawImage(image, frame * frameWidth, row * frameHeight, frameWidth, frameHeight,
     x - spriteWidth / 2, groundY - spriteHeight * footRow / frameHeight, spriteWidth, spriteHeight);
   ctx.restore();
+}
+
+/** Three faint dust puffs at the feet that expand and fade through each stride. */
+function drawDustPuffs(ctx, stride, x, groundY, spriteWidth, spriteHeight) {
+  for (let i = 0; i < 3; i++) {
+    const t = (stride / (Math.PI * 2) + i / 3) % 1;
+    const side = i === 0 ? -1 : i === 1 ? 0 : 1;
+    const puffX = x + side * spriteWidth * (0.18 + 0.12 * t);
+    ctx.fillStyle = `rgba(214,196,160,${(0.3 * (1 - t)).toFixed(3)})`;
+    ctx.beginPath();
+    ctx.ellipse(puffX, groundY + spriteHeight * 0.01, spriteWidth * (0.07 + 0.14 * t), spriteHeight * (0.015 + 0.03 * t), 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
 }
 
 function drawObject(ctx, object, x, foot, s, guardArt) {
@@ -281,17 +418,28 @@ export function drawTacticalMap(ctx, level, player, objects, waves, x, y, width,
   const tileSize = TILE * scale;
   const cos = Math.cos(player.heading);
   const sin = Math.sin(player.heading);
+  const now = performance.now() / 1000;
   ctx.save();
-  ctx.fillStyle = "rgba(24,40,33,0.93)";
-  ctx.strokeStyle = "#bea77b";
-  ctx.lineWidth = 1.25;
+  // Aged brass frame with a soft drop shadow.
+  ctx.shadowColor = "rgba(0,0,0,0.45)";
+  ctx.shadowBlur = 8;
+  ctx.shadowOffsetY = 2;
+  ctx.fillStyle = "#3a2d1f";
   ctx.beginPath();
   ctx.roundRect(x - 4, y - 4, width + 8, height + 8, 10);
   ctx.fill();
+  ctx.shadowColor = "transparent";
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetY = 0;
+  ctx.strokeStyle = "#c9a96a";
+  ctx.lineWidth = 1.25;
   ctx.stroke();
   ctx.beginPath();
   ctx.roundRect(x, y, width, height, 7);
   ctx.clip();
+  // Warm parchment ground.
+  ctx.fillStyle = "#e6d3a3";
+  ctx.fillRect(x, y, width, height);
   const left = Math.max(0, Math.floor((x - originX) / tileSize));
   const right = Math.min(level.cols - 1, Math.floor((x + width - originX) / tileSize));
   const top = Math.max(0, Math.floor((y - originY) / tileSize));
@@ -299,9 +447,31 @@ export function drawTacticalMap(ctx, level, player, objects, waves, x, y, width,
   for (let row = top; row <= bottom; row++) {
     for (let col = left; col <= right; col++) {
       const tile = level.grid[row][col];
-      if (tile === "#" || tile === "O") continue;
-      ctx.fillStyle = tile === "B" ? "#4b7777" : tile === "~" ? "#688970" : "#9eaa91";
-      ctx.fillRect(originX + col * tileSize, originY + row * tileSize, tileSize + 0.3, tileSize + 0.3);
+      const tx = originX + col * tileSize;
+      const ty = originY + row * tileSize;
+      const size = tileSize + 0.3;
+      if (tile === "#") {
+        ctx.fillStyle = "#3f352b";
+        ctx.fillRect(tx, ty, size, size);
+        ctx.fillStyle = "rgba(255,240,210,0.14)";
+        ctx.fillRect(tx, ty, size, 1);
+      } else if (tile === "O") {
+        ctx.fillStyle = "#5b4c3c";
+        ctx.beginPath();
+        ctx.arc(tx + tileSize / 2, ty + tileSize / 2, tileSize * 0.34, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (tile === "B") {
+        ctx.fillStyle = "#2f7470";
+        ctx.fillRect(tx, ty, size, size);
+        ctx.fillStyle = "rgba(170,230,220,0.35)";
+        ctx.fillRect(tx, ty, size, 0.8);
+      } else if (tile === "~") {
+        ctx.fillStyle = "#7d8462";
+        ctx.fillRect(tx, ty, size, size);
+      } else if (tile === "m") {
+        ctx.fillStyle = "#c08a4e";
+        ctx.fillRect(tx, ty, size, size);
+      }
     }
   }
   for (const object of objects) {
@@ -314,35 +484,101 @@ export function drawTacticalMap(ctx, level, player, objects, waves, x, y, width,
     if (object.kind === "objective") {
       px = Math.max(x + 9, Math.min(x + width - 9, px));
       py = Math.max(y + 9, Math.min(y + height - 9, py));
+      drawObjectiveMark(ctx, px, py, object.color, now);
+    } else if (object.kind === "intel") {
+      ctx.fillStyle = "#e0b04a";
+      ctx.strokeStyle = "#6b4a12";
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.rect(px - 2.2, py - 2.2, 4.4, 4.4);
+      ctx.fill();
+      ctx.stroke();
+    } else if (object.kind === "guard") {
+      drawGuardMark(ctx, object, px, py);
+    } else {
+      ctx.fillStyle = object.color;
+      ctx.beginPath();
+      ctx.arc(px, py, 2.5, 0, Math.PI * 2);
+      ctx.fill();
     }
-    ctx.fillStyle = object.color;
-    ctx.beginPath();
-    ctx.arc(px, py, object.kind === "objective" ? 3.5 : 2.5, 0, Math.PI * 2);
-    ctx.fill();
   }
+  ctx.lineWidth = 1;
   for (const wave of waves) {
-    ctx.strokeStyle = wave.stun ? "#38bdf8" : "#ff5d73";
+    ctx.strokeStyle = wave.stun ? "#7dd3fc" : "#f472b6";
     ctx.globalAlpha = Math.max(0, 0.85 * (1 - wave.age / 0.9));
     ctx.beginPath();
     ctx.arc(originX + wave.x * scale, originY + wave.y * scale, waveRadius(wave) * scale, 0, 2 * Math.PI);
     ctx.stroke();
   }
   ctx.globalAlpha = 1;
-  ctx.translate(x + width / 2, y + height / 2);
+  // Subtle vignette toward the parchment edges.
+  const cx = x + width / 2;
+  const cy = y + height / 2;
+  const vignette = ctx.createRadialGradient(cx, cy, Math.min(width, height) * 0.3, cx, cy, Math.max(width, height) * 0.62);
+  vignette.addColorStop(0, "rgba(90,60,30,0)");
+  vignette.addColorStop(1, "rgba(90,60,30,0.42)");
+  ctx.fillStyle = vignette;
+  ctx.fillRect(x, y, width, height);
+  // Player: a glowing pink arrow that rotates with the heading (the map stays north-up).
+  ctx.translate(cx, cy);
   ctx.rotate(player.heading);
-  ctx.fillStyle = "rgba(255,247,218,0.30)";
+  ctx.fillStyle = "rgba(244,114,182,0.26)";
   ctx.beginPath();
   ctx.moveTo(0, 0);
   ctx.lineTo(22, 10);
   ctx.lineTo(22, -10);
   ctx.closePath();
   ctx.fill();
-  ctx.fillStyle = "#fff6df";
-  ctx.strokeStyle = "#495c50";
+  ctx.shadowColor = "rgba(244,114,182,0.95)";
+  ctx.shadowBlur = 9;
+  ctx.fillStyle = "#fbcfe8";
+  ctx.strokeStyle = "#be185d";
+  ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.moveTo(7, 0);
   ctx.lineTo(-4, 4);
   ctx.lineTo(-4, -4);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** Red guard dot, with a translucent view wedge when the guard has a facing angle. */
+function drawGuardMark(ctx, object, px, py) {
+  if (Number.isFinite(object.angle)) {
+    const reach = 16;
+    const spread = 0.5;
+    ctx.fillStyle = "rgba(248,113,113,0.2)";
+    ctx.beginPath();
+    ctx.moveTo(px, py);
+    ctx.arc(px, py, reach, object.angle - spread, object.angle + spread);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.fillStyle = object.color || "#dc2626"; // the guard's live colour: stunned, alerted or calm
+  ctx.strokeStyle = "#4a1212";
+  ctx.lineWidth = 0.8;
+  ctx.beginPath();
+  ctx.arc(px, py, 2.6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+}
+
+/** Pulsing diamond for the objective, glowing in the object's own colour. */
+function drawObjectiveMark(ctx, px, py, color, now) {
+  const r = 4.6 * (1 + 0.18 * Math.sin(now * 4));
+  ctx.save();
+  ctx.shadowColor = color;
+  ctx.shadowBlur = 8;
+  ctx.fillStyle = color;
+  ctx.strokeStyle = "#0f2a2a";
+  ctx.lineWidth = 0.9;
+  ctx.beginPath();
+  ctx.moveTo(px, py - r);
+  ctx.lineTo(px + r * 0.75, py);
+  ctx.lineTo(px, py + r);
+  ctx.lineTo(px - r * 0.75, py);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
