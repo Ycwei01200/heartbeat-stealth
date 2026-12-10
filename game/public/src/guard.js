@@ -9,8 +9,9 @@ const BASE_RANGE = 210; // px, when the player is perfectly calm
  *  investigate - walks to a noise or a glimpse, looks around, then returns
  */
 export class Guard {
-  constructor(level, def) {
+  constructor(level, def, { dormant = false } = {}) {
     this.level = level;
+    this.startsDormant = dormant; // scare guards wait hidden until the player walks into their trigger
     this.loop = def.path.map(([x, y]) => ({ x: (x + 0.5) * TILE, y: (y + 0.5) * TILE }));
     this.waitTime = def.wait;
     this.reset();
@@ -27,6 +28,20 @@ export class Guard {
     this.investigateTimer = 0;
     this.alertFlash = 0;
     this.speedBoost = 1;
+    this.stunned = 0;
+    this.dormant = this.startsDormant;
+  }
+
+  stun(seconds) {
+    this.stunned = Math.max(this.stunned, seconds);
+    this.alertFlash = 0;
+  }
+
+  /** Scare guard bursts out and heads straight for where the player is. */
+  wake(target) {
+    this.dormant = false;
+    this.hear(target);
+    this.alertFlash = 1.5;
   }
 
   /** Cone length grows with the player's stress: a racing heart makes you easier to spot. */
@@ -39,9 +54,12 @@ export class Guard {
   }
 
   hear(point) {
+    if (this.stunned > 0) return false;
     if (this.state === "investigate" && this.investigateTimer > 0) return false;
     const route = this.level.path(this, point);
-    if (!route.length) return false;
+    const sameTile = Math.floor(this.x / TILE) === Math.floor(point.x / TILE) &&
+      Math.floor(this.y / TILE) === Math.floor(point.y / TILE);
+    if (!route.length && !sameTile) return false;
     this.state = "investigate";
     this.route = route;
     this.investigateTimer = 0;
@@ -51,6 +69,11 @@ export class Guard {
   }
 
   update(dt) {
+    if (this.dormant) return;
+    if (this.stunned > 0) {
+      this.stunned = Math.max(0, this.stunned - dt);
+      return;
+    }
     this.alertFlash = Math.max(0, this.alertFlash - dt * 1.5);
     const speed = (this.state === "investigate" ? 95 : 62) * this.speedBoost;
 
@@ -95,6 +118,7 @@ export class Guard {
 
   /** Returns 0..1: how clearly this guard sees the point (0 = not at all). */
   sees(px, py, stress) {
+    if (this.dormant || this.stunned > 0) return 0;
     const dx = px - this.x;
     const dy = py - this.y;
     const d = Math.hypot(dx, dy);
@@ -104,6 +128,60 @@ export class Guard {
     if (diff > FOV / 2 && d > 26) return 0; // very close counts even outside the cone
     if (!this.level.lineOfSight(this.x, this.y, px, py)) return 0;
     return 1 - (d / r) * 0.6; // nearer = clearer
+  }
+}
+
+/**
+ * A fixed security camera that sweeps back and forth. It cannot move, but it sees further
+ * than a guard, never blinks, and radios the nearest guard when it spots you.
+ */
+export class Camera {
+  constructor(level, def) {
+    this.level = level;
+    this.x = (def.at[0] + 0.5) * TILE;
+    this.y = (def.at[1] + 0.5) * TILE;
+    this.base = (def.angle * Math.PI) / 180;
+    this.sweep = (def.sweep * Math.PI) / 180;
+    this.period = def.period;
+    this.t = 0;
+    this.angle = this.base;
+    this.state = "camera";
+    this.alertFlash = 0;
+    this.dormant = false;
+  }
+
+  reset() {
+    this.t = 0;
+    this.alertFlash = 0;
+  }
+
+  get fov() {
+    return (48 * Math.PI) / 180;
+  }
+
+  range(stress) {
+    return 250 * (1 + 0.4 * stress);
+  }
+
+  update(dt) {
+    this.t += dt;
+    this.alertFlash = Math.max(0, this.alertFlash - dt * 1.5);
+    this.angle = this.base + Math.sin((this.t / this.period) * Math.PI * 2) * (this.sweep / 2);
+  }
+
+  hear() {
+    return false;
+  }
+
+  sees(px, py, stress) {
+    const dx = px - this.x;
+    const dy = py - this.y;
+    const d = Math.hypot(dx, dy);
+    const r = this.range(stress);
+    if (d > r) return 0;
+    if (Math.abs(wrapAngle(Math.atan2(dy, dx) - this.angle)) > this.fov / 2) return 0;
+    if (!this.level.lineOfSight(this.x, this.y, px, py)) return 0;
+    return 1 - (d / r) * 0.5;
   }
 }
 

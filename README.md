@@ -2,13 +2,34 @@
 
 **The guards can't hear your footsteps. They can hear your heart.**
 
-A short top-down stealth game where your **real pulse**, measured from a normal phone camera by the
+A short third-person stealth game where your **real pulse**, measured from a normal phone camera by the
 [Presage SmartSpectra SDK](https://github.com/Presage-Security/SmartSpectra), is the core mechanic.
 Stay calm and you fade into the dark. Panic and the flashlights reach further, your heartbeat
 becomes a noise the guards walk towards, and they spot you faster.
 
 Built for the DEV *Presage SmartSpectra SDK Challenge* (Round Two). Entertainment and wellness only:
 **not a medical device, no medical or diagnostic claims.**
+
+## Try it in 2 minutes, no phone needed
+
+```bash
+cd game && npm install && npm start
+```
+
+Open <http://localhost:8787>, press **T** for a sample run, then **hold P** in the game to act out panic.
+The simulated pulse climbs, the screen edges redden, your heartbeat rings grow and the guards come
+looking. Let go of P and it settles back down. The sample run uses the same game code as the live
+SDK signal; only the source of the numbers changes, and the HUD always says **SAMPLE PULSE**.
+
+The game files in `game/public/` also run from any static web host. With no game server there is no
+phone connection, so the title screen offers the sample run straight away (press **Enter**).
+
+### What makes it different
+
+Many heart-rate games use your pulse only as a threat. Here a calm pulse is also a **resource**:
+staying near your own baseline charges Shadow, which you spend to vanish or to fire a pulse attack
+that stuns guards on your next beat. Three Roman levels, tarot upgrades between them, and a pulse
+chart of your whole run at the end.
 
 ## How it works
 
@@ -25,7 +46,9 @@ Android phone (front camera)                Laptop
   The only SDK code is in
   [`signals/PresageProvider.kt`](phone-app/app/src/main/java/com/heartbeatstealth/sensor/signals/PresageProvider.kt).
 - **Game** ([`game/`](game)): a dependency-light Node server plus a plain HTML5 canvas game.
-  No engine, no downloaded art or audio: everything is drawn and synthesised in code.
+  The environment is drawn in code, and sound is synthesised. The tarot screen features original
+  anime-style illustrations starring Iona Vale. In play, the camera follows behind her as she walks
+  or sneaks. Cover status appears in the top HUD when she steps into shadow.
 
 ### What the heart rate does in the game
 
@@ -34,21 +57,28 @@ All of it is relative to **your own baseline**, measured in a 20-second calibrat
 
 | Your pulse vs. baseline | Effect |
 | --- | --- |
-| at or below (+0) | **Ghost mode**: you turn teal and translucent, guards take ~2× longer to spot you |
+| near baseline | **Shadow** recharges, twice as fast in dark tiles. Hold Space to spend it and vanish. |
 | rising | guard flashlight cones get longer (up to +55 %) |
-| rising | your heartbeat "noise ring" grows; guards inside it come to investigate |
+| rising | your heartbeat ring grows. A guard investigates when the wave reaches them. Sneaking and stopping shrink the ring. |
 | rising | detection fills faster, the screen edges redden, the heartbeat sound gets louder |
-| always | the heartbeat you hear is played **at your real measured bpm** |
+| always | the heartbeat sound, HUD beat and wave start together at the rhythm of your smoothed BPM reading |
 
-Picking up the data core triggers a loud alarm and a 10-second lockdown: a deliberate jump-scare
-to test whether you can bring your heart rate back down while escaping.
+Tap **F** to spend 35% Shadow on a pulse attack. It fires on the next beat and temporarily stuns guards
+it reaches in clear line of sight. Walls block the attack, and cameras keep working.
+After each of the first two levels, pick one of three randomly dealt tarot upgrades.
+Use **← / →** to focus a card and **Enter** to choose it, or press **1–3** for a quick pick.
+Your picks stack for the current run and can strengthen the attack or make stealth more sustainable.
+
+Picking up the data core triggers an alarm and a 10–12 second lockdown. The final level also starts a
+40-second countdown to reach the exit.
 The end screen shows a **calm score** and a chart of your pulse over the run, with the alarm and
 every time you were spotted marked on it.
 
 Signal handling ([`game/public/src/signals.js`](game/public/src/signals.js)): readings outside
 30–220 bpm are dropped, a 5-reading median removes single outliers, and time-aware exponential
-smoothing handles the SDK's irregular update rate. If no reading arrives for 8 s the game says so
-and shows the SDK's own framing hint instead of guessing.
+smoothing handles the SDK's irregular update rate. If no reading arrives for 8 s, the HUD flags signal
+loss and labels the last BPM. The beat keeps that rhythm while Shadow recharge and vanishing are
+unavailable until readings resume.
 
 ## Setup
 
@@ -91,6 +121,9 @@ Open <http://localhost:8787> on the laptop.
 
 Press **Start** on the phone, then **Enter** in the game.
 
+Each level shows its three steps at the top of the screen, with the current one lit:
+**1 steal core › 2 survive alarm › 3 exit**.
+
 ### Measuring well
 
 Put the phone on a stand about 1 m away. **Face and upper chest in frame**, even light, no flickering
@@ -98,7 +131,22 @@ lamps, sit fairly still. The first pulse value takes about 12 seconds.
 
 ## Controls
 
-`WASD` / arrows move · `Shift` sneak (slower, quieter) · `N` mute · `Esc` back to title.
+`WASD` moves relative to your view · `←` / `→` turns · `V` toggles overhead view ·
+`Shift` sneak · `Space` vanish · `F` pulse attack · `1`–`3` choose tarot · `N` mute · `Esc` back to title.
+Sample run only: hold `P` to act out panic.
+Press `H` to pause and show controls, then `H` or `Esc` to resume.
+
+The third-person scene combines hand-painted Roman surfaces, Iona's animated back-facing sprites,
+and depth-tested patrol sprites. The local minimap shows nearby routes, objective markers, and
+spreading heartbeat waves. It marks guards only while they are in view. Footstep cues warn when
+nearby patrols are moving ahead, behind, or on both sides of your position.
+
+## Roman sites
+
+- **Peristyle Garden** has marble columns that block sight and a shaded portico opening.
+- **Stabian Baths** has a central mosaic crossing and side routes. The pools block movement, but
+  guards and cameras can see over the water.
+- **Temple Treasury** has a shaded east door beside the sanctuary and a timed exit after the alarm.
 
 ## Development without the camera
 
@@ -107,8 +155,9 @@ front of the camera there are two clearly labelled development tools:
 
 - `node tools/fake-phone.js` (in `game/`) pretends to be the phone and sends a scripted pulse curve
   through the real HTTP → WebSocket path.
-- Press `M` on the title screen for a keyboard mock (`]` raise, `[` lower, `\` reset). The HUD then
-  shows **MOCK SIGNAL (dev only)** in orange instead of **LIVE · Presage SmartSpectra**.
+- The sample run (`T` on the title screen, or `M` to switch the signal without starting) uses a
+  simulated pulse: hold `P` to panic, `]` / `[` to raise or lower it, `\` to reset. The HUD then
+  shows **SAMPLE PULSE** in purple instead of **LIVE · Presage SmartSpectra**.
 
 Tests: `cd game && npm test`.
 
@@ -129,7 +178,7 @@ Tests: `cd game && npm test`.
 
 - [Presage SmartSpectra SDK](https://github.com/Presage-Security/SmartSpectra) (proprietary, used under the Presage terms).
 - [`ws`](https://github.com/websockets/ws) WebSocket library (MIT).
-- Code written with AI assistance (Claude). All art and sound are generated in code; no third-party assets.
+- Code written with AI assistance. The tarot illustrations were generated for this game.
 
 ## License
 

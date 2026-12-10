@@ -10,7 +10,9 @@
  *  - rejects readings with low SDK confidence (when the SDK provides one)
  *  - median of the last few readings (kills single outliers)
  *  - exponential smoothing over time (readings arrive at an irregular rate)
- *  - baseline = average of readings collected during calibration
+ *  - baseline = median of readings collected during calibration
+ *  - after calibration the baseline follows you DOWN (never up): many players are a bit
+ *    excited while calibrating, and a baseline that is too high would make the game trivially easy
  */
 export class PulseTracker {
   constructor({ minConfidence = 0.0, medianWindow = 5, smoothingSeconds = 2.5 } = {}) {
@@ -27,6 +29,7 @@ export class PulseTracker {
     this.lastConfidence = null;
     this.lastUpdateMs = null;
     this.baseline = null;
+    this.calibratedBaseline = null;
     this.calibrationSamples = null;
     this.history = []; // { tMs, raw, smoothed }
     this.breathingRpm = null;
@@ -49,6 +52,12 @@ export class PulseTracker {
       const dt = Math.max(0.05, (nowMs - this.lastUpdateMs) / 1000);
       const alpha = 1 - Math.exp(-dt / this.smoothingSeconds);
       this.smoothed += alpha * (med - this.smoothed);
+      // Baseline drifts down towards a calmer pulse (20 s time constant), at most 12 bpm below calibration.
+      if (this.calibratedBaseline != null && this.baseline != null && !this.calibrationSamples && this.smoothed < this.baseline) {
+        const floor = this.calibratedBaseline - 12;
+        const beta = 1 - Math.exp(-dt / 20);
+        this.baseline = Math.max(floor, this.baseline + beta * (this.smoothed - this.baseline));
+      }
     }
     this.lastUpdateMs = nowMs;
     this.history.push({ tMs: nowMs, raw: bpm, smoothed: this.smoothed });
@@ -67,6 +76,7 @@ export class PulseTracker {
     this.calibrationSamples = null;
     if (s.length >= 3) this.baseline = median(s);
     else if (this.smoothed != null) this.baseline = this.smoothed;
+    this.calibratedBaseline = this.baseline;
     return this.baseline;
   }
 
@@ -86,11 +96,12 @@ export class PulseTracker {
   }
 
   /**
-   * Stress in 0..1. 0 = at or below your own baseline, 1 = 25+ bpm above it.
+   * Stress in 0..1. 0 = at or below your own baseline, 1 = 15+ bpm above it.
+   * (Camera pulse moves a few bpm when you get tense, so 15 is a full-scale reaction.)
    * The scale is relative to the player, so a naturally fast heart is not punished.
    */
   get stress() {
-    return clamp(this.delta / 25, 0, 1);
+    return clamp(this.delta / 15, 0, 1);
   }
 }
 
@@ -105,16 +116,41 @@ export class LiveSignal {
     this.phoneHint = "";
     this.lastMessageMs = -Infinity;
     this.listeners = [];
+    this.failures = 0; // connection attempts that never opened
+    this.everConnected = false;
     this.connect();
+  }
+
+  /**
+   * True once the game server has clearly not been found, e.g. the page is served from a
+   * static host for a web demo. The title screen then offers the sample run instead.
+   */
+  get serverMissing() {
+    return !this.everConnected && this.failures >= 2;
   }
 
   connect() {
     const proto = location.protocol === "https:" ? "wss" : "ws";
-    this.ws = new WebSocket(`${proto}://${location.host}/ws`);
-    this.ws.onopen = () => (this.connected = true);
+    let opened = false;
+    const retry = () => {
+      if (!opened) this.failures += 1;
+      // Back off when there is no server at all, so a static demo page stays quiet.
+      setTimeout(() => this.connect(), this.serverMissing ? 10000 : 1000);
+    };
+    try {
+      this.ws = new WebSocket(`${proto}://${location.host}/ws`);
+    } catch {
+      retry();
+      return;
+    }
+    this.ws.onopen = () => {
+      opened = true;
+      this.connected = true;
+      this.everConnected = true;
+    };
     this.ws.onclose = () => {
       this.connected = false;
-      setTimeout(() => this.connect(), 1000);
+      retry();
     };
     this.ws.onmessage = (ev) => {
       let m;
@@ -150,21 +186,29 @@ export class LiveSignal {
 }
 
 /**
- * Development-only stand-in for the SDK (keys: "]" raise, "[" lower, "\\" reset).
+ * Sample pulse for playing without a phone (the "sample run"), and for development.
+ * Hold P to act out panic: the pulse climbs while P is held and settles back once released.
+ * Development keys: "]" raise, "[" lower, "\\" reset.
  * Produces readings about once a second with a little noise, like the real SDK.
  */
+export const PANIC_RISE = 35; // bpm above resting that holding P reaches
+
 export class MockSignal {
-  constructor(tracker, { restingBpm = 72 } = {}) {
+  constructor(tracker, { restingBpm = 72, keys } = {}) {
     this.tracker = tracker;
-    this.kind = "MOCK (keyboard)";
+    this.kind = "SAMPLE PULSE";
     this.connected = true;
     this.target = restingBpm;
     this.current = restingBpm;
     this.nextReadingMs = 0;
     this.listeners = [];
-    this.keys = new Set();
-    addEventListener("keydown", (e) => this.keys.add(e.key));
-    addEventListener("keyup", (e) => this.keys.delete(e.key));
+    this.keys = keys ?? new Set();
+    this.panicking = false;
+    if (!keys && typeof addEventListener === "function") {
+      addEventListener("keydown", (e) => this.keys.add(e.key.toLowerCase()));
+      addEventListener("keyup", (e) => this.keys.delete(e.key.toLowerCase()));
+      addEventListener("blur", () => this.keys.clear());
+    }
     this.restingBpm = restingBpm;
   }
 
@@ -178,6 +222,15 @@ export class MockSignal {
 
   /** "]" raises the heart rate, "[" lowers it, "\" snaps back to resting. */
   update(dt, nowMs) {
+    const rest = this.restingBpm;
+    if (this.keys.has("p")) {
+      this.panicking = true;
+      this.target = Math.min(rest + PANIC_RISE, Math.max(this.target, rest) + 30 * dt);
+    } else if (this.panicking) {
+      // Released: breathe it back down, slower than it went up, like a real heart.
+      this.target = Math.max(rest, this.target - 6 * dt);
+      if (this.target === rest) this.panicking = false;
+    }
     if (this.keys.has("]")) this.target = Math.min(150, this.target + 30 * dt);
     if (this.keys.has("[")) this.target = Math.max(50, this.target - 30 * dt);
     if (this.keys.has("\\")) this.target = this.restingBpm;

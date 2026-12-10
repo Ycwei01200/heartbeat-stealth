@@ -29,15 +29,30 @@ test("a single spike is filtered out by the median window", () => {
   assert.ok(t.smoothed < 72, `smoothed was ${t.smoothed}`);
 });
 
-test("stress is 0 at baseline and 1 at +25 bpm, relative to the player", () => {
+test("stress is 0 at baseline and 1 at +15 bpm, relative to the player", () => {
   const t = new PulseTracker({ medianWindow: 1, smoothingSeconds: 0.01 });
   t.baseline = 90; // a naturally fast resting heart is not punished
   t.push(90, 0.9, 0);
   assert.equal(t.stress, 0);
-  t.push(115, 0.9, 5000);
+  t.push(105, 0.9, 5000);
   assert.ok(Math.abs(t.stress - 1) < 1e-6);
   t.push(80, 0.9, 10000);
   assert.equal(t.stress, 0);
+});
+
+test("after calibration the baseline follows a calmer pulse down, never up, and not below calibration - 12", () => {
+  const t = new PulseTracker({ medianWindow: 1, smoothingSeconds: 0.01 });
+  t.beginCalibration();
+  [86, 87, 86, 85, 86].forEach((b, i) => t.push(b, 0.9, i * 1000));
+  assert.equal(t.endCalibration(), 86);
+  for (let i = 0; i < 120; i++) t.push(78, 0.9, 5000 + i * 1000); // two calm minutes
+  assert.ok(t.baseline < 79 && t.baseline >= 74, `baseline ${t.baseline}`);
+  const low = t.baseline;
+  for (let i = 0; i < 60; i++) t.push(95, 0.9, 200000 + i * 1000); // a scare
+  assert.equal(t.baseline, low, "baseline never rises");
+  assert.equal(t.stress, 1);
+  for (let i = 0; i < 600; i++) t.push(50, 0.9, 300000 + i * 1000);
+  assert.equal(t.baseline, 74, "floor is calibration - 12");
 });
 
 test("staleness reports seconds since the last accepted reading", () => {
