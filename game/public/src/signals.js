@@ -114,6 +114,7 @@ export class LiveSignal {
     this.connected = false;
     this.phoneStatus = "";
     this.phoneHint = "";
+    this.source = "phone"; // which sensor is sending: "phone" or "laptop" (webcam helper)
     this.lastMessageMs = -Infinity;
     this.listeners = [];
     this.failures = 0; // connection attempts that never opened
@@ -160,6 +161,7 @@ export class LiveSignal {
         return;
       }
       this.lastMessageMs = performance.now();
+      if (m.source === "laptop" || m.source === "phone") this.source = m.source;
       if (!this.active) return;
       if (m.type === "pulse") {
         const ok = this.tracker.push(m.bpm, m.confidence, performance.now());

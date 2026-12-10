@@ -1,0 +1,16 @@
+{
+  "name": "heartbeat-stealth-laptop-camera",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Measures pulse and breathing from the laptop webcam with the Presage SmartSpectra SDK and sends the numbers to the Heartbeat Stealth game server.",
+  "type": "module",
+  "scripts": {
+    "start": "node camera.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@smartspectra/node-sdk": "^3.5.0"
+  }
+}

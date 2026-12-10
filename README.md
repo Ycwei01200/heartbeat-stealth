@@ -84,12 +84,25 @@ unavailable until readings resume.
 
 ### Requirements
 
-- Android phone, Android 9 (API 28) or newer, with a front camera
-- Laptop with Node.js 18+ and a browser
-- Android Studio (or the Android SDK + JDK 17) to build the phone app
+- Laptop with Node.js 20+, a browser and a webcam (Windows x64, macOS Apple Silicon or Linux)
+- Optional instead of the webcam: an Android 9+ phone, plus Android Studio (or the Android SDK + JDK 17) to build the phone app
 - A free Presage API key: register at <https://physiology.presagetech.com/auth/register>
 
-### 1. Phone app
+### 1a. Laptop camera (simplest)
+
+```bash
+cd laptop-camera
+npm install        # downloads the SmartSpectra Node.js SDK (a few hundred MB: all platforms)
+npm start          # keep it running next to the game server
+```
+
+It runs the Presage SmartSpectra SDK on the laptop's webcam and sends the same numbers the phone
+app sends (pulse, SDK confidence, breathing rate, framing hint) to the game server. The key comes
+from `SMARTSPECTRA_API_KEY` or `presage.apiKey` in `phone-app/local.properties`. With several
+cameras, it lists them; pick one with `CAMERA=1 npm start`. SDK telemetry is switched off.
+The HUD then says **LIVE · SmartSpectra · laptop camera**.
+
+### 1b. Phone app (camera on a stand, away from the screen)
 
 ```bash
 cd phone-app
@@ -131,9 +144,15 @@ lamps, sit fairly still. The first pulse value takes about 12 seconds.
 
 ## Controls
 
-`WASD` moves relative to your view · `←` / `→` turns · `V` toggles overhead view ·
+`WASD` moves relative to your view · click the game, then move the **mouse** to turn (or `←` / `→`) ·
+`V` toggles overhead view ·
 `Shift` sneak · `Space` vanish · `F` pulse attack · `1`–`3` choose tarot · `N` mute · `Esc` back to title.
 Sample run only: hold `P` to act out panic.
+
+Movement uses the open-source [`collisions`](https://github.com/Sinova/Collisions) library (MIT,
+vendored in `game/public/vendor/collisions`): Iona has a round body that slides along walls and round
+corners. On top of it, a blocked step near a corner nudges her round it, one-tile corridors gently
+pull her to the middle, and walking straight on within 30° of a corridor eases the camera onto it.
 Press `H` to pause and show controls, then `H` or `Esc` to resume.
 
 The third-person scene combines hand-painted Roman surfaces, Iona's animated back-facing sprites,
@@ -178,6 +197,7 @@ Tests: `cd game && npm test`.
 
 - [Presage SmartSpectra SDK](https://github.com/Presage-Security/SmartSpectra) (proprietary, used under the Presage terms).
 - [`ws`](https://github.com/websockets/ws) WebSocket library (MIT).
+- [`collisions`](https://github.com/Sinova/Collisions) 2D collision library by Sinova (MIT), vendored with its licence.
 - Code written with AI assistance. The tarot illustrations were generated for this game.
 
 ## License

@@ -16,6 +16,7 @@ const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "publ
 const TYPES = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
@@ -98,14 +99,16 @@ function parseSignal(text) {
   }
   if (!m || typeof m !== "object") return null;
   const num = (v, lo, hi) => typeof v === "number" && Number.isFinite(v) && v >= lo && v <= hi;
+  // Which sensor sent it: the laptop webcam helper says "laptop"; the phone app sends nothing.
+  const source = m.source === "laptop" ? "laptop" : "phone";
   if (m.type === "pulse" && num(m.bpm, 25, 240)) {
-    return { type: "pulse", bpm: m.bpm, confidence: num(m.confidence, 0, 1) ? m.confidence : null, t: Number(m.t) || 0 };
+    return { type: "pulse", bpm: m.bpm, confidence: num(m.confidence, 0, 1) ? m.confidence : null, t: Number(m.t) || 0, source };
   }
   if (m.type === "breathing" && num(m.rpm, 2, 60)) {
-    return { type: "breathing", rpm: m.rpm, t: Number(m.t) || 0 };
+    return { type: "breathing", rpm: m.rpm, t: Number(m.t) || 0, source };
   }
   if (m.type === "status") {
-    return { type: "status", status: String(m.status || "").slice(0, 40), hint: String(m.hint || "").slice(0, 120) };
+    return { type: "status", status: String(m.status || "").slice(0, 40), hint: String(m.hint || "").slice(0, 120), source };
   }
   return null;
 }

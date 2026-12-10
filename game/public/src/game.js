@@ -18,6 +18,7 @@ import { Sound } from "./audio.js";
 import { drawRunChart } from "./chart.js";
 import { paintRomanMap } from "./roman-map.js";
 import { drawThirdPerson, drawTacticalMap, nearbyPatrols, toWorldMovement } from "./first-person.js";
+import { Collisions } from "../vendor/collisions/Collisions.mjs";
 import { advanceBeat, createWave, drawTarot, PULSE_COST, TAROT, WALL_REACH, waveRadius, waveReaches, WAVE_LIFE, WAVE_TRAVEL } from "./heartbeat.js";
 
 const W = 1280;
@@ -28,7 +29,10 @@ const VIEW_H = H - HUD_H;
 const CALIBRATION_SECONDS = 20;
 const SAMPLE_CALIBRATION_SECONDS = 6; // the sample pulse is steady, so a short calibration is enough
 const SAMPLE_MIN_READINGS = 4;
-const PLAYER_R = 11;
+const PLAYER_R = 11; // drawing and detection size
+const PLAYER_BODY_R = 9; // round collision body: slides around wall corners instead of catching on them
+const MOUSE_TURN = 0.0035; // radians per pixel of mouse movement while the pointer is locked
+const ALIGN_SNAP = Math.PI / 6; // walking within 30° of a corridor eases the camera straight along it
 const CALM = 0.2; // below this stress you charge shadow
 const SHAKY = 0.6; // above this you can't vanish
 const COLORS = {
@@ -139,6 +143,8 @@ const state = {
 addEventListener("keydown", (e) => {
   sound.unlock();
   const k = e.key.toLowerCase();
+  // The Esc that only released the mouse should not also quit the run.
+  if (k === "escape" && performance.now() - pointerReleasedAt < 250) return;
   if (!e.repeat) onKey(k);
   keys.add(k);
   if (["arrowup", "arrowdown", "arrowleft", "arrowright", " "].includes(k)) e.preventDefault();
@@ -146,17 +152,33 @@ addEventListener("keydown", (e) => {
 addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
 addEventListener("blur", () => keys.clear());
 
+// Mouse steering: click the game to lock the pointer, then move the mouse to turn.
+// Esc releases the pointer (the browser does that); a second Esc leaves the run as before.
+let mouseTurn = 0;
+let pointerReleasedAt = -Infinity;
+canvas.addEventListener?.("click", () => {
+  if (state.mode === "play" && state.perspective === "third" && !state.controlsOpen) canvas.requestPointerLock?.();
+});
+addEventListener("mousemove", (e) => {
+  if (document.pointerLockElement === canvas && state.mode === "play") mouseTurn += e.movementX * MOUSE_TURN;
+});
+document.addEventListener?.("pointerlockchange", () => {
+  if (document.pointerLockElement !== canvas) pointerReleasedAt = performance.now();
+});
+
 function onKey(k) {
   if (k === "n") sound.toggleMute();
   if (state.controlsOpen || (k === "h" && ["play", "intro"].includes(state.mode))) {
     if (k === "h" || k === "escape") {
       state.controlsOpen = !state.controlsOpen;
+      if (state.controlsOpen) releasePointer();
       keys.clear();
     }
     return;
   }
   if (k === "v" && ["play", "intro"].includes(state.mode)) {
     state.perspective = state.perspective === "third" ? "overhead" : "third";
+    if (state.perspective !== "third") releasePointer();
     return;
   }
   if (state.mode === "title") {
@@ -223,7 +245,12 @@ function objectiveStep() {
   return state.alarmIn > 0 || state.lockdown > 0 ? 1 : 2;
 }
 
+function releasePointer() {
+  if (document.pointerLockElement === canvas) document.exitPointerLock?.();
+}
+
 function setMode(mode) {
+  if (mode !== "play") releasePointer();
   state.mode = mode;
   state.modeTime = 0;
   state.controlsOpen = false;
@@ -380,7 +407,9 @@ function update(dt, nowMs) {
   if (keys.has("s") || keys.has("arrowdown")) iy += 1;
   const turn = Number(keys.has("arrowright")) - Number(keys.has("arrowleft"));
   if (state.perspective === "third") {
-    p.heading = (p.heading + turn * 2.25 * dt) % (Math.PI * 2);
+    p.heading = (p.heading + turn * 2.25 * dt + mouseTurn) % (Math.PI * 2);
+    // Walking straight on without steering: settle the camera along the corridor.
+    if (!turn && !mouseTurn && iy < 0 && !ix) p.heading = alignHeading(p.heading, dt);
     const world = toWorldMovement(p.heading, ix, -iy);
     ix = world.x;
     iy = world.y;
@@ -396,7 +425,8 @@ function update(dt, nowMs) {
   const speed = sneaking ? 85 * (hasTarot("chariot") ? 1.25 : 1) : 150;
   const oldX = p.x;
   const oldY = p.y;
-  moveWithCollision(p, (ix / len) * speed * dt, (iy / len) * speed * dt);
+  mouseTurn = 0;
+  moveWithCollision(p, (ix / len) * speed * dt, (iy / len) * speed * dt, dt);
   p.moving = p.x !== oldX || p.y !== oldY;
   if (p.x !== oldX) p.facing = Math.sign(p.x - oldX);
   if (p.moving) p.stride += Math.hypot(p.x - oldX, p.y - oldY) * Math.PI / 32;
@@ -603,14 +633,101 @@ function gameStress(nowMs = performance.now()) {
   return tracker.staleness(nowMs) > 8 ? Math.max(0.5, tracker.stress) : tracker.stress;
 }
 
-function moveWithCollision(p, dx, dy) {
-  const blocked = (x, y) =>
-    level.isWallAt(x - PLAYER_R, y - PLAYER_R) ||
-    level.isWallAt(x + PLAYER_R, y - PLAYER_R) ||
-    level.isWallAt(x - PLAYER_R, y + PLAYER_R) ||
-    level.isWallAt(x + PLAYER_R, y + PLAYER_R);
-  if (!blocked(p.x + dx, p.y)) p.x += dx;
-  if (!blocked(p.x, p.y + dy)) p.y += dy;
+// --- Movement physics, built on the open-source "collisions" library (MIT, vendored in
+// public/vendor/collisions). Every wall tile is a box, the player is a circle, and the
+// library's overlap vector pushes the circle back out, so it slides along walls and
+// round corners. Two small assists sit on top: a nudge round a corner you hit almost
+// head-on, and a gentle pull towards the middle of one-tile corridors.
+let physics = null;
+
+function physicsFor(lvl) {
+  if (physics?.level === lvl) return physics;
+  const system = new Collisions();
+  for (let ty = 0; ty < lvl.rows; ty++) {
+    for (let tx = 0; tx < lvl.cols; tx++) {
+      if (lvl.isWallTile(tx, ty)) {
+        system.createPolygon(tx * TILE, ty * TILE, [[0, 0], [TILE, 0], [TILE, TILE], [0, TILE]]);
+      }
+    }
+  }
+  const body = system.createCircle(0, 0, PLAYER_BODY_R);
+  physics = { level: lvl, system, body, result: system.createResult() };
+  return physics;
+}
+
+/** Push the circle at (x, y) out of every wall it overlaps; returns the resolved position. */
+function resolveWalls(phys, x, y) {
+  const { system, body, result } = phys;
+  body.x = x;
+  body.y = y;
+  for (let pass = 0; pass < 3; pass++) {
+    system.update();
+    let hit = false;
+    for (const wall of body.potentials()) {
+      if (body.collides(wall, result) && result.overlap > 0) {
+        body.x -= result.overlap * result.overlap_x;
+        body.y -= result.overlap * result.overlap_y;
+        hit = true;
+      }
+    }
+    if (!hit) break;
+  }
+  return { x: body.x, y: body.y };
+}
+
+function moveWithCollision(p, dx, dy, dt = 1 / 60) {
+  const phys = physicsFor(level);
+  const want = Math.hypot(dx, dy);
+  if (!want) return;
+  // Sub-steps keep a fast step from skipping through a wall corner.
+  const steps = Math.max(1, Math.ceil(want / 4));
+  let x = p.x;
+  let y = p.y;
+  for (let i = 0; i < steps; i++) ({ x, y } = resolveWalls(phys, x + dx / steps, y + dy / steps));
+  const moved = Math.hypot(x - p.x, y - p.y);
+
+  // Corner assist: blocked almost head-on, but the way ahead is open a few pixels to one
+  // side? Slide that way instead of standing still against the corner.
+  if (moved < want * 0.35) {
+    const ux = dx / want;
+    const uy = dy / want;
+    const probe = TILE * 0.6;
+    for (const side of [1, -1]) {
+      for (const off of [6, 10, 14]) {
+        const sx = -uy * side * off;
+        const sy = ux * side * off;
+        if (!level.isWallAt(p.x + sx + ux * probe, p.y + sy + uy * probe) &&
+            !level.isWallAt(p.x + sx + ux * (probe - PLAYER_BODY_R), p.y + sy + uy * (probe - PLAYER_BODY_R))) {
+          const nudge = Math.min(want, off);
+          ({ x, y } = resolveWalls(phys, p.x - uy * side * nudge, p.y + ux * side * nudge));
+          p.x = x;
+          p.y = y;
+          return;
+        }
+      }
+    }
+  }
+
+  // Corridor centring: in a one-tile corridor, ease towards its middle line.
+  const tx = Math.floor(x / TILE);
+  const ty = Math.floor(y / TILE);
+  const pull = Math.min(1, dt * 6);
+  if (Math.abs(dx) > Math.abs(dy) && level.isWallTile(tx, ty - 1) && level.isWallTile(tx, ty + 1)) {
+    ({ x, y } = resolveWalls(phys, x, y + ((ty + 0.5) * TILE - y) * pull));
+  } else if (Math.abs(dy) > Math.abs(dx) && level.isWallTile(tx - 1, ty) && level.isWallTile(tx + 1, ty)) {
+    ({ x, y } = resolveWalls(phys, x + ((tx + 0.5) * TILE - x) * pull, y));
+  }
+  p.x = x;
+  p.y = y;
+}
+
+/** Ease a heading that is nearly along a corridor axis onto that axis. */
+function alignHeading(heading, dt) {
+  const quarter = Math.PI / 2;
+  const target = Math.round(heading / quarter) * quarter;
+  const diff = target - heading;
+  if (Math.abs(diff) > ALIGN_SNAP || Math.abs(diff) < 1e-4) return heading;
+  return heading + diff * Math.min(1, dt * 2.5);
 }
 
 // ---------------------------------------------------------------- scoring
@@ -1078,11 +1195,11 @@ function drawPulseStrip(x, y, w, h, nowMs) {
 function drawSignalBadge(x, y, stale = false) {
   const sample = isSample();
   const alive = signal.phoneAlive();
-  const label = sample ? "SAMPLE PULSE · no phone"
+  const label = sample ? "SAMPLE PULSE · no camera"
     : stale ? "PULSE LOST · LAST BPM"
-    : alive ? "LIVE · Presage SmartSpectra"
+    : alive ? `LIVE · SmartSpectra · ${live.source === "laptop" ? "laptop camera" : "phone"}`
     : live.serverMissing ? "NO GAME SERVER · sample run only"
-    : "WAITING FOR PHONE";
+    : "WAITING FOR CAMERA";
   const col = sample ? COLORS.camera : stale ? "#f97316" : alive ? COLORS.exit : COLORS.dim;
   ctx.fillStyle = col;
   ctx.beginPath();
@@ -1154,7 +1271,7 @@ function drawHud(nowMs) {
     msg = `LOCKDOWN ${state.lockdown.toFixed(1)}s`;
     col = COLORS.alert;
   } else if (signal === live && stale > 8 && state.mode === "play") {
-    msg = signal.phoneHint ? `Phone: ${signal.phoneHint}` : "No pulse: face + chest in frame";
+    msg = signal.phoneHint ? `Camera: ${signal.phoneHint}` : "No pulse: face + chest in frame";
     col = "#fbbf24";
   } else if (state.shaky && keys.has(" ")) {
     msg = "too tense to vanish: breathe out slowly";
@@ -1226,7 +1343,7 @@ function drawControls() {
   text("Controls", W / 2, y + 47, { size: 32, bold: true, serif: true, align: "center", color: "#f4e6c7" });
   const rows = [
     ["WASD", chaseView ? "Move relative to your view" : "Move"],
-    ["← / →", chaseView ? "Turn the chase camera" : "Move left / right"],
+    ["MOUSE / ← →", chaseView ? "Turn (click the game first)" : "Move left / right"],
     ["SHIFT", "Sneak"],
     ["SPACE / F", "Vanish / pulse attack"],
     ["V", "Switch view"],
@@ -1275,7 +1392,7 @@ function drawTitle(nowMs) {
     ["◆  Tap F to spend Shadow and stun guards on the next beat.", COLORS.core],
     ["◇  Choose a tarot upgrade after each of the first two levels.", COLORS.camera],
     ["", COLORS.text],
-    ["Setup: phone on a stand ~1 m away, face AND chest in frame, even light.", COLORS.dim],
+    ["Setup: laptop camera (or phone) ~1 m away, face AND chest in view, even light.", COLORS.dim],
   ];
   lines.forEach(([l, c], i) => text(l, W / 2 - 335, 315 + i * 26, { size: 14, color: c }));
   drawSignalBadge(W / 2 - 335, 580);
@@ -1288,12 +1405,12 @@ function drawTitle(nowMs) {
   if (live.serverMissing || isSample()) {
     // Static web demo, or the sample pulse already chosen: no game server, so no phone. The sample run is the whole offer.
     if (blink) text("Press ENTER for a sample run", W / 2, 624, { size: 22, bold: true, align: "center", color: COLORS.calm });
-    text("No phone needed. Hold P in game to act out panic and watch the guards react.", W / 2, 652, { size: 14, align: "center", color: COLORS.camera });
+    text("No camera needed. Hold P in game to act out panic and watch the guards react.", W / 2, 652, { size: 14, align: "center", color: COLORS.camera });
   } else {
-    if (blink) text("Press ENTER to calibrate with your phone", W / 2, 624, { size: 22, bold: true, align: "center", color: COLORS.calm });
-    text("No phone? Press T for a sample run. Hold P in game to act out panic.", W / 2, 652, { size: 14, align: "center", color: COLORS.camera });
+    if (blink) text("Press ENTER to calibrate with your camera", W / 2, 624, { size: 22, bold: true, align: "center", color: COLORS.calm });
+    text("No camera? Press T for a sample run. Hold P in game to act out panic.", W / 2, 652, { size: 14, align: "center", color: COLORS.camera });
   }
-  text("Entertainment and wellness only. Not a medical device. Camera video stays on the phone.", W / 2, 682, { size: 12, align: "center", color: COLORS.dim });
+  text("Entertainment and wellness only. Not a medical device. Camera video never leaves the SDK.", W / 2, 682, { size: 12, align: "center", color: COLORS.dim });
   text("N: mute   M: switch to the sample pulse without starting", W / 2, 704, { size: 11, align: "center", color: "#475569" });
 }
 
@@ -1315,7 +1432,7 @@ function drawCalibration() {
   ctx.restore();
   text(inhale ? "breathe in" : "breathe out", W / 2, 298, { size: 20, align: "center", color: COLORS.calm });
   text("CALIBRATING YOUR BASELINE", W / 2, 90, { size: 30, bold: true, align: "center" });
-  text("Sit still, face and chest in view of the phone. The first reading takes about 12 s.", W / 2, 124, { size: 15, align: "center", color: COLORS.dim });
+  text("Sit still, face and chest in view of the camera. The first reading takes about 12 s.", W / 2, 124, { size: 15, align: "center", color: COLORS.dim });
   const secs = calibrationSeconds();
   bar(W / 2 - 250, 470, 500, 10, t / secs, COLORS.calm);
   const n = tracker.calibrationCount;
@@ -1324,7 +1441,7 @@ function drawCalibration() {
   text(bpm ? `${Math.round(bpm)} bpm` : "-- bpm", W / 2, 560, { size: 36, bold: true, align: "center", color: COLORS.player });
   drawSignalBadge(W / 2 - 110, 610);
   if (t > secs && n < minCalibrationReadings()) {
-    const hint = signal.phoneHint ? `Phone says: ${signal.phoneHint}` : "Still waiting for steady readings. Check framing and light.";
+    const hint = signal.phoneHint ? `Camera says: ${signal.phoneHint}` : "Still waiting for steady readings. Check framing and light.";
     text(hint, W / 2, 650, { size: 14, align: "center", color: "#fbbf24" });
   }
   if (state.calibrationOk) text("Baseline locked. Starting...", W / 2, 680, { size: 16, align: "center", color: COLORS.calm });
