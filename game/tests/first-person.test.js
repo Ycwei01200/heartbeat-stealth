@@ -237,3 +237,11 @@ test("floor points project like the floor itself: centred ahead, lower when near
   assert.ok(project(100, 40).x > 640, "+y is to the right when facing +x, as on the floor");
   assert.equal(project(-50, 0), null);
 });
+
+test("floor points behind a wall are hidden", async () => {
+  const { projectGround } = await import("../public/src/first-person.js");
+  const walls = new Float64Array(1280).fill(200);
+  const project = projectGround({ x: 0, y: 0, heading: 0, center: 0.5, eye: 30 }, 1280, 300, walls);
+  assert.ok(project(150, 0), "in front of the wall");
+  assert.equal(project(260, 0), null, "past the wall in that column");
+});

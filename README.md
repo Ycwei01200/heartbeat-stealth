@@ -10,6 +10,8 @@ becomes a noise the guards walk towards, and they spot you faster.
 Built for the DEV *Presage SmartSpectra SDK Challenge* (Round Two). Entertainment and wellness only:
 **not a medical device, no medical or diagnostic claims.**
 
+![Iona sneaking through the Peristyle Garden while her heartbeat ring reaches a guard](docs/screenshots/gameplay.jpg)
+
 ## Try it in 2 minutes, no phone needed
 
 ```bash
@@ -18,8 +20,14 @@ cd game && npm install && npm start
 
 Open <http://localhost:8787>, press **T** for a sample run, then **hold P** in the game to act out panic.
 The simulated pulse climbs, the screen edges redden, your heartbeat rings grow and the guards come
-looking. Let go of P and it settles back down. The sample run uses the same game code as the live
-SDK signal; only the source of the numbers changes, and the HUD always says **SAMPLE PULSE**.
+looking. Let go of P and it settles back down. The sample pulse also reacts to the game on its own:
+being spotted, a guard searching nearby or the alarm push it up, and standing still in the dark
+brings it back down. The sample run uses the same game code as the live SDK signal; only the source
+of the numbers changes, and the HUD always says **SAMPLE PULSE**.
+
+The first level teaches the game as you play: eight short prompts at the bottom of the screen
+(walk, look, the heartbeat ring, sneak, Shadow, vanish, pulse attack, the core). Each one clears when
+you do it. **Tab** skips them, and the browser remembers that you have seen them.
 
 The game files in `game/public/` also run from any static web host. With no game server there is no
 phone connection, so the title screen offers the sample run straight away (press **Enter**).
@@ -59,7 +67,7 @@ All of it is relative to **your own baseline**, measured in a 20-second calibrat
 | --- | --- |
 | near baseline | **Shadow** recharges, twice as fast in dark tiles. Hold Space to spend it and vanish. |
 | rising | guard flashlight cones get longer (up to +55 %) |
-| rising | your heartbeat ring grows. A guard investigates when the wave reaches them. Sneaking and stopping shrink the ring. |
+| rising | your heartbeat ring grows. It spreads across the floor around Iona on every beat, and a guard it reaches shows **HEARD** and comes to investigate. Sneaking and stopping shrink the ring. |
 | rising | detection fills faster, the screen edges redden, the heartbeat sound gets louder |
 | always | the heartbeat sound, HUD beat and wave start together at the rhythm of your smoothed BPM reading |
 
@@ -165,7 +173,7 @@ Press `H` to pause and show controls, then `H` or `Esc` to resume.
 Iona turns toward her travel direction and keeps that facing when she stops. Both views use eight
 directions with separate walk and sneak step lengths. The regular walk uses a six-pose stride with
 a distinct preparation pose and a short planted stop. The local minimap shows nearby routes, objective
-markers, and spreading heartbeat waves. It marks guards only while they are in view. Footstep cues warn when
+markers, and spreading heartbeat waves. It marks every guard, faded while out of Iona's sight. Footstep cues warn when
 nearby patrols are moving ahead, behind, or on both sides of your position.
 
 ## Roman sites
@@ -183,7 +191,8 @@ front of the camera there are two clearly labelled development tools:
 - `node tools/fake-phone.js` (in `game/`) pretends to be the phone and sends a scripted pulse curve
   through the real HTTP → WebSocket path.
 - The sample run (`T` on the title screen, or `M` to switch the signal without starting) uses a
-  simulated pulse: hold `P` to panic, `]` / `[` to raise or lower it, `\` to reset. The HUD then
+  simulated pulse that follows the danger in the game: hold `P` to panic, `]` / `[` to raise or lower
+  its resting rate, `\` to reset. The HUD then
   shows **SAMPLE PULSE** in purple instead of **LIVE · Presage SmartSpectra**.
 
 Tests: `cd game && npm test`.

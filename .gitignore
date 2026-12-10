@@ -20,3 +20,6 @@ build-log.txt
 # Node
 node_modules/
 .kotlin/
+
+# Packaged builds
+dist/

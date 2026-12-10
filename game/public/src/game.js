@@ -127,8 +127,8 @@ viewArt.walkRear.src = new URL("../assets/iona-night-walk-rear.webp", import.met
 viewArt.sneakFront.src = new URL("../assets/iona-sneak-front.webp", import.meta.url).href;
 viewArt.sneakRear.src = new URL("../assets/iona-sneak-rear.webp", import.meta.url).href;
 const floorCanvas = document.createElement("canvas");
-floorCanvas.width = 320; // sampled at half size and scaled up: a quarter of the per-pixel work while walking
-floorCanvas.height = 120;
+floorCanvas.width = 480; // sampled below screen size and scaled up: about half the per-pixel work while walking
+floorCanvas.height = 180;
 const atlasCanvas = document.createElement("canvas");
 atlasCanvas.width = atlasCanvas.height = 512;
 viewArt.floorSurface = {

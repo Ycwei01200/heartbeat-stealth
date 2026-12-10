@@ -134,16 +134,17 @@ export function drawThirdPerson(ctx, level, player, objects, width, height, art,
   const { horizon } = framing;
   drawPerspective(ctx, level, camera, objects, width, height, horizon, art);
   // Ground effects (heartbeat rings) go on the floor under Iona, not over her.
-  drawOnFloor?.(projectGround(camera, width, horizon));
+  drawOnFloor?.(projectGround(camera, width, horizon, art.wallDepths));
   drawPlayerAnimation(ctx, player, framing, art, invisible);
   return horizon;
 }
 
 /**
  * Maps a point on the floor to the screen for this camera, or null when it is behind the
- * camera or too close to draw. Same projection as the floor and the sprites.
+ * camera, too close to draw, or (given the wall depth of each screen column) behind a wall.
+ * Same projection as the floor and the sprites.
  */
-export function projectGround(camera, width, horizon) {
+export function projectGround(camera, width, horizon, wallDepths) {
   const focal = width / (2 * VIEW_SPREAD);
   const cos = Math.cos(camera.heading);
   const sin = Math.sin(camera.heading);
@@ -154,7 +155,12 @@ export function projectGround(camera, width, horizon) {
     const depth = dx * cos + dy * sin;
     if (depth < 12) return null;
     const across = dy * cos - dx * sin;
-    return { x: width * camera.center + across * focal / depth, y: horizon + eye * focal / depth };
+    const x = width * camera.center + across * focal / depth;
+    if (wallDepths?.length) {
+      const column = Math.floor(x / (width / wallDepths.length));
+      if (column >= 0 && column < wallDepths.length && depth > wallDepths[column] + 2) return null;
+    }
+    return { x, y: horizon + eye * focal / depth };
   };
 }
 
