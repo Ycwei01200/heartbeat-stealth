@@ -1,15 +1,36 @@
 import { TILE } from "./level.js";
 import { waveRadius } from "./heartbeat.js";
 import { wrapAngle } from "./guard.js";
+import { packLights, sceneLights, lightAt } from "./lights.js";
+import { drawAmbient } from "./ambient.js";
 
 const VIEW_SPREAD = Math.tan(Math.PI / 5);
 const WALL_HEIGHT = 64;
+// Sconces are fixed in the relief on either side of the two-tile entrance.
+const GARDEN_GATE = { kind: "gate", x: 279, y: 160, width: 158, height: 94 };
+const GARDEN_TREES = [
+  { kind: "cypress", x: 275, y: 96, width: 28, height: 90 },
+  { kind: "cypress", x: 275, y: 224, width: 33, height: 105 },
+];
+const GARDEN_WALL_GRADE = [0.27, 0.45].map((shade) =>
+  Array.from({ length: 17 }, (_, i) => {
+    const t = i / 16;
+    return `rgba(${Math.round(14 + 155 * t)},${Math.round(27 + 75 * t)},${Math.round(53 - 9 * t)},${shade * (1 - t) + 0.24 * t})`;
+  }));
 const FLOOR_ATLAS_SIZE = 512;
 const SCENE_LIGHT = [
-  { sky: "#19294d", mist: [100, 128, 153], stone: [177, 174, 151] },
-  { sky: "#102843", mist: [76, 125, 145], stone: [151, 177, 177] },
-  { sky: "#251f3d", mist: [110, 96, 132], stone: [180, 151, 134] },
+  { sky: "#19294d", mist: [55, 73, 96], stone: [86, 98, 110], wall: [36, 53, 81] },
+  // ambient < 1 dims near walls too, so these night sites rely on their braziers for warmth.
+  { sky: "#102843", mist: [58, 94, 116], stone: [151, 177, 177], wall: [36, 70, 96], ambient: 0.66 },
+  { sky: "#251f3d", mist: [89, 74, 110], stone: [180, 151, 134], wall: [70, 50, 84], ambient: 0.74 },
 ];
+const FLOOR_LIGHT = {
+  stone: [0.92, 0.95, 1],
+  shadow: [0.44, 0.53, 0.62],
+  mosaic: [1.04, 0.99, 0.92],
+  water: [0.56, 0.78, 0.97],
+  coping: [0.92, 1, 1.04],
+};
 // Orbit camera: it circles a point at Iona's chest, and that point always lands on the same
 // screen row, so zooming, wall pull-in and looking up or down never make her jump on screen.
 const PIVOT_HEIGHT = 30;
@@ -118,7 +139,7 @@ export function nearbyPatrols(level, player, watchers) {
   let ahead = false;
   let behind = false;
   for (const guard of watchers) {
-    if (guard.dormant || guard.stunned > 0 || guard.state === "camera" || !guard.route.length || guard.wait > 0) continue;
+    if (guard.dormant || guard.stunned > 0 || guard.listenTime > 0 || guard.state === "camera" || !guard.route.length || guard.wait > 0) continue;
     const { depth, across } = relativeToCamera(guard, player, cos, sin);
     const clear = level.lineOfSight(player.x, player.y, guard.x, guard.y);
     if (Math.hypot(depth, across) > (clear ? 170 : 95)) continue;
@@ -135,7 +156,7 @@ export function drawThirdPerson(ctx, level, player, objects, width, height, art,
   drawPerspective(ctx, level, camera, objects, width, height, horizon, art);
   // Ground effects (heartbeat rings) go on the floor under Iona, not over her.
   drawOnFloor?.(projectGround(camera, width, horizon, art.wallDepths));
-  drawPlayerAnimation(ctx, player, framing, art, invisible);
+  drawPlayerAnimation(ctx, player, framing, art, invisible, level);
   return horizon;
 }
 
@@ -160,7 +181,7 @@ export function projectGround(camera, width, horizon, wallDepths) {
       const column = Math.floor(x / (width / wallDepths.length));
       if (column >= 0 && column < wallDepths.length && depth > wallDepths[column] + 2) return null;
     }
-    return { x, y: horizon + eye * focal / depth };
+    return { x, y: horizon + eye * focal / depth, scale: focal / depth };
   };
 }
 
@@ -190,10 +211,16 @@ function drawPerspective(ctx, level, camera, objects, width, height, horizon, ar
   const halfHeight = wallArt ? Math.floor(wallArt.naturalHeight / 2) : 0;
   const eye = camera.eye ?? PIVOT_HEIGHT;
   const lightScheme = SCENE_LIGHT[level.index] ?? SCENE_LIGHT[0];
-  drawGround(ctx, level, camera, cos, sin, width, height, horizon, focal, art, lightScheme);
+  const nowMs = performance.now();
+  // Fire flickers at 24 steps a second, so a still camera repaints the floor only that often.
+  const lights = sceneLights(level, objects, Math.floor(nowMs * 0.024) / 24);
+  drawGround(ctx, level, camera, cos, sin, width, height, horizon, focal, art, lightScheme,
+    packLights(lights, camera.x, camera.y, 700));
+  if (art.wallHits?.length !== rayCount * 4) art.wallHits = new Float32Array(rayCount * 4);
+  const wallHits = art.wallHits; // per column: world x, world y, top, bottom (0 height = nothing lit)
   // Quantize the distance fog so neighboring columns can share their paint state.
   const fog = lightScheme.wallFog ??= Array.from({ length: 48 }, (_, i) =>
-    `rgba(${lightScheme.mist.join(",")},${i / 64})`);
+    `rgba(${lightScheme.wall.join(",")},${i / 64})`);
   for (let i = 0; i < rayCount; i++) {
     const plane = ((i + 0.5) * column - centerX) / focal;
     const hit = castViewRay(level, camera, cos - sin * plane, sin + cos * plane, camera.clip ?? 0);
@@ -201,18 +228,31 @@ function drawPerspective(ctx, level, camera, objects, width, height, horizon, ar
     const depth = Math.max(3, hit.depth);
     const top = horizon - (WALL_HEIGHT - eye) * focal / depth;
     const size = WALL_HEIGHT * focal / depth;
-    const light = Math.max(0.18, 1 / (1 + depth / 210)) * (hit.vertical ? 0.82 : 1);
+    const light = Math.max(0.18, 1 / (1 + depth / 210)) * (hit.vertical ? 0.82 : 1) * (lightScheme.ambient ?? 1);
     const x = Math.floor(i * column);
     const w = Math.floor((i + 1) * column) - x;
     if (wallArt) {
       const srcX = (hit.tile === "O" ? halfWidth : 0) + Math.min(halfWidth - 1, hit.seam / TILE * halfWidth);
       const topVisible = Math.max(0, top);
       const bottomVisible = Math.min(height, top + size);
+      wallHits[i * 4 + 3] = 0;
       if (bottomVisible > topVisible) {
+        const along = Math.max(0, depth - 2); // just in front of the face, so the light falls on it
+        wallHits[i * 4] = camera.x + along * (cos - sin * plane);
+        wallHits[i * 4 + 1] = camera.y + along * (sin + cos * plane);
+        wallHits[i * 4 + 2] = topVisible;
+        wallHits[i * 4 + 3] = bottomVisible;
         ctx.drawImage(wallArt, srcX, (topVisible - top) / size * halfHeight, 1,
           (bottomVisible - topVisible) / size * halfHeight, x, topVisible, w, bottomVisible - topVisible);
         ctx.fillStyle = fog[Math.round((1 - light) * 42)];
         ctx.fillRect(x, topVisible, w, bottomVisible - topVisible);
+        if (level.index === 0) {
+          const wx = camera.x + depth * (cos - sin * plane);
+          const wy = camera.y + depth * (sin + cos * plane);
+          const spill = gateLight(wx / TILE, wy / TILE);
+          ctx.fillStyle = GARDEN_WALL_GRADE[Number(hit.vertical)][Math.round(16 * spill)];
+          ctx.fillRect(x, topVisible, w, bottomVisible - topVisible);
+        }
       }
       continue;
     }
@@ -229,14 +269,42 @@ function drawPerspective(ctx, level, camera, objects, width, height, horizon, ar
       ctx.fillRect(x, top, w, size);
     }
   }
+  if (wallArt && lights.length) drawWallLight(ctx, lights, wallHits, rayCount, column);
   const points = objects.map((object) => ({ object, ...relativeToCamera(object, camera, cos, sin) }));
-  const nowMs = performance.now();
+  for (const brazier of level.braziers ?? []) {
+    const object = { kind: "brazier", x: brazier.x, y: brazier.y, seed: brazier.seed, out: brazier.out };
+    points.push({ object, ...relativeToCamera(object, camera, cos, sin) });
+  }
+  if (level.index === 0) {
+    for (const object of [GARDEN_GATE, ...GARDEN_TREES]) {
+      points.push({ object, ...relativeToCamera(object, camera, cos, sin) });
+    }
+  }
   for (const { object, depth, across } of points.sort((a, b) => b.depth - a.depth)) {
+    if (object.kind === "gate") {
+      const arch = art.gardenArch;
+      if (!arch?.naturalWidth) continue;
+      for (let i = 0; i < rayCount; i++) {
+        const plane = ((i + 0.5) * column - centerX) / focal;
+        const dx = cos - sin * plane;
+        const rayDepth = (object.x - camera.x) / dx;
+        if (rayDepth < Math.max(12, camera.clip) || rayDepth > distances[i] + 1 || !Number.isFinite(rayDepth)) continue;
+        const wy = camera.y + (sin + cos * plane) * rayDepth;
+        const u = (wy - object.y) / object.width + 0.5;
+        if (u < 0 || u >= 1) continue;
+        const s = focal / rayDepth;
+        const sx = Math.min(arch.naturalWidth - 1, Math.floor(u * arch.naturalWidth));
+        const x = Math.floor(i * column);
+        ctx.drawImage(arch, sx, 0, 1, arch.naturalHeight, x,
+          horizon + (eye - object.height) * s, Math.floor((i + 1) * column) - x, object.height * s);
+      }
+      continue;
+    }
     if (depth < camera.near) continue;
     const scale = focal / depth;
     const x = centerX + across * scale;
     const foot = horizon + eye * scale;
-    const half = 18 * scale;
+    const half = (object.kind === "guard" ? 40 : 18) * scale;
     if (x + half < 0 || x - half > width) continue;
     const first = Math.max(0, Math.floor((x - half) / column));
     const last = Math.min(rayCount - 1, Math.floor((x + half) / column));
@@ -255,37 +323,51 @@ function drawPerspective(ctx, level, camera, objects, width, height, horizon, ar
     }
     if (visible) {
       ctx.clip();
-      drawObject(ctx, object, x, foot, scale, art, nowMs);
+      if (object.kind === "cypress") {
+        if (art.cypress?.naturalWidth) ctx.drawImage(art.cypress, x - object.width * scale / 2,
+          foot - object.height * scale, object.width * scale, object.height * scale);
+      } else drawObject(ctx, object, x, foot, scale, art, nowMs, camera.heading + Math.atan2(across, depth));
     }
     ctx.restore();
     const watcher = object.kind === "guard" || object.kind === "camera";
     if (visible && watcher && (object.aware > 0.01 || object.investigating)) {
-      const iconY = foot - (object.kind === "camera" ? 60 : 52) * scale;
-      drawAwarenessIcon(ctx, x, iconY, object.aware ?? 0, Boolean(object.investigating), nowMs);
+      const iconY = Math.max(object.heard > 0 ? 44 : 18, foot - (object.kind === "camera" ? 60 : 52) * scale);
+      drawAwarenessIcon(ctx, x, iconY, object.aware ?? 0, Boolean(object.investigating));
     }
     if (visible && object.heard > 0) {
       // Just above the awareness badge, kept on screen when the guard is close.
       const badgeY = foot - (object.kind === "camera" ? 60 : 52) * scale;
-      drawHeardTag(ctx, x, Math.max(14, badgeY - 30), object.heard);
+      drawHeardTag(ctx, x, Math.max(14, badgeY - 30), object.heard, object.lured ? "PEBBLE?" : "HEARD");
     }
+  }
+  if (art.ambient?.particles?.length) {
+    drawAmbient(ctx, art.ambient.particles, (x, y, z) => {
+      const { depth, across } = relativeToCamera({ x, y }, camera, cos, sin);
+      if (depth < Math.max(8, camera.near ?? 0)) return null;
+      const scale = focal / depth;
+      const sx = centerX + across * scale;
+      const col = Math.floor(sx / column);
+      if (col < 0 || col >= rayCount || depth >= distances[col]) return null;
+      return { x: sx, y: horizon + (eye - z) * scale, scale, depth };
+    });
   }
 }
 
-/** "HEARD" over a guard your heartbeat ring just reached, fading out over its last half second. */
-function drawHeardTag(ctx, x, y, life) {
+/** "HEARD" over a guard your heartbeat ring just reached ("PEBBLE?" when a stone drew him), fading out over its last half second. */
+function drawHeardTag(ctx, x, y, life, label = "HEARD") {
   ctx.save();
   ctx.globalAlpha = Math.min(1, life * 2);
   ctx.font = "bold 13px sans-serif";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  const w = ctx.measureText("HEARD").width + 14;
+  const w = ctx.measureText(label).width + 14;
   ctx.fillStyle = "rgba(10,14,12,0.85)";
   ctx.fillRect(x - w / 2, y - 10, w, 20);
   ctx.strokeStyle = "#ff7a9c";
   ctx.lineWidth = 1;
   ctx.strokeRect(x - w / 2, y - 10, w, 20);
   ctx.fillStyle = "#ff7a9c";
-  ctx.fillText("HEARD", x, y + 1);
+  ctx.fillText(label, x, y + 1);
   ctx.restore();
 }
 
@@ -298,10 +380,9 @@ function mixAlertColor(t) {
 }
 
 /** Small awareness badge above a guard or camera: a ring that fills with awareness and a ? or ! glyph. */
-function drawAwarenessIcon(ctx, x, y, aware, investigating, nowMs) {
+function drawAwarenessIcon(ctx, x, cy, aware, investigating) {
   const t = Math.min(1, Math.max(0, aware));
   const radius = 14;
-  const cy = y + Math.sin(nowMs / 180) * 2;
   const color = mixAlertColor(t);
   ctx.save();
   ctx.beginPath();
@@ -309,20 +390,17 @@ function drawAwarenessIcon(ctx, x, y, aware, investigating, nowMs) {
   ctx.fillStyle = "rgba(10,14,12,0.85)";
   ctx.fill();
   ctx.lineWidth = 1;
-  ctx.strokeStyle = "#d9b87a";
+  ctx.strokeStyle = investigating ? "#ffe1a0" : "rgba(217,184,122,0.66)";
   ctx.stroke();
   if (t > 0) {
     ctx.beginPath();
     ctx.arc(x, cy, radius - 2, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * t);
     ctx.lineWidth = 3;
     ctx.strokeStyle = color;
-    ctx.shadowColor = color;
-    ctx.shadowBlur = 8;
     ctx.stroke();
-    ctx.shadowBlur = 0;
   }
   const alarmed = t >= 0.75;
-  ctx.fillStyle = alarmed ? "#f43f5e" : "#fbbf24";
+  ctx.fillStyle = alarmed ? "#ffadc0" : "#ffe1a0";
   ctx.font = "bold 16px sans-serif";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
@@ -334,7 +412,7 @@ function drawAwarenessIcon(ctx, x, y, aware, investigating, nowMs) {
  * Chevrons at the screen edge pointing toward watchers that have noticed Iona but are out of view.
  * Returns how many arrows were drawn.
  */
-export function drawOffscreenAlerts(ctx, player, watchers, width, height, nowMs) {
+export function drawOffscreenAlerts(ctx, player, watchers, width, height) {
   const halfAngle = Math.atan(VIEW_SPREAD);
   let drawn = 0;
   for (const watcher of watchers) {
@@ -347,21 +425,22 @@ export function drawOffscreenAlerts(ctx, player, watchers, width, height, nowMs)
     const ax = width / 2 + Math.sin(rel) * (width / 2 - 70);
     const ay = height / 2 - Math.cos(rel) * (height / 2 - 70);
     const size = 18 + 14 * aware;
-    const alpha = Math.min(1, aware * 2) * (0.55 + 0.45 * Math.sin(nowMs / 120));
+    const alpha = 0.56 + 0.44 * aware;
     const color = mixAlertColor(aware);
     ctx.save();
     ctx.translate(ax, ay);
     ctx.rotate(rel - Math.PI / 2); // chevron points +x locally, so this points it outward toward the watcher
     ctx.globalAlpha = alpha;
     ctx.fillStyle = color;
-    ctx.shadowColor = color;
-    ctx.shadowBlur = 10;
     ctx.beginPath();
     ctx.moveTo(size, 0);
     ctx.lineTo(-size * 0.5, -size * 0.6);
     ctx.lineTo(-size * 0.15, 0);
     ctx.lineTo(-size * 0.5, size * 0.6);
     ctx.closePath();
+    ctx.strokeStyle = "#101522";
+    ctx.lineWidth = 3;
+    ctx.stroke();
     ctx.fill();
     ctx.restore();
     drawn++;
@@ -369,7 +448,108 @@ export function drawOffscreenAlerts(ctx, player, watchers, width, height, nowMs)
   return drawn;
 }
 
-function drawGround(ctx, level, camera, cos, sin, width, height, horizon, focal, art, { sky: zenith, mist, stone }) {
+/** Adds the warm light of nearby fires and lanterns to the wall columns, in batched runs. */
+function drawWallLight(ctx, lights, wallHits, rayCount, column) {
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  let runStart = -1;
+  let runKey = "";
+  let runTop = 0;
+  let runBottom = 0;
+  const flush = (end) => {
+    if (runStart < 0 || !runKey) return;
+    ctx.fillStyle = runKey;
+    const x = Math.floor(runStart * column);
+    ctx.fillRect(x, runTop, Math.floor(end * column) - x, runBottom - runTop);
+  };
+  for (let i = 0; i < rayCount; i++) {
+    const o = i * 4;
+    const bottom = wallHits[o + 3];
+    let key = "";
+    let top = 0;
+    if (bottom > 0) {
+      const lit = lightAt(lights, wallHits[o], wallHits[o + 1]);
+      const level = Math.min(10, Math.round(lit.amount * 12));
+      if (level > 0) {
+        const r = Math.round(lit.r / lit.amount);
+        const g = Math.round(lit.g / lit.amount);
+        const b = Math.round(lit.b / lit.amount);
+        key = `rgba(${r & ~15},${g & ~15},${b & ~15},${(level * 0.017).toFixed(3)})`;
+        top = Math.round(wallHits[o + 2] / 8) * 8;
+      }
+    }
+    const sameRun = key === runKey && Math.abs(top - runTop) < 1 && Math.abs(bottom - runBottom) < 8;
+    if (!sameRun) {
+      flush(i);
+      runStart = key ? i : -1;
+      runKey = key;
+      runTop = top;
+      runBottom = bottom;
+    }
+  }
+  flush(rayCount);
+  ctx.restore();
+}
+
+/** A bronze tripod brazier with a live flame; the post pass blooms the bright core. */
+function drawBrazier(ctx, seed, nowMs, out = 0) {
+  const t = nowMs / 1000;
+  ctx.fillStyle = "rgba(10,8,6,0.45)";
+  ctx.beginPath();
+  ctx.ellipse(0, -0.5, 9, 2.4, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = "#3b2a1a";
+  ctx.lineWidth = 1.3;
+  ctx.beginPath();
+  ctx.moveTo(-6, 0);
+  ctx.lineTo(-2.5, -17);
+  ctx.moveTo(6, 0);
+  ctx.lineTo(2.5, -17);
+  ctx.moveTo(0, 0.5);
+  ctx.lineTo(0, -17);
+  ctx.stroke();
+  const bowl = ctx.createLinearGradient(-8, -22, 8, -17);
+  bowl.addColorStop(0, "#5c3f22");
+  bowl.addColorStop(0.5, "#b4824a");
+  bowl.addColorStop(1, "#4a321b");
+  ctx.fillStyle = bowl;
+  ctx.beginPath();
+  ctx.moveTo(-8.5, -22);
+  ctx.quadraticCurveTo(0, -14, 8.5, -22);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = "#e7b874";
+  ctx.fillRect(-8.5, -22.6, 17, 0.9);
+  if (out > 0) {
+    // Doused: dull coals, a last red glint as it is about to catch again.
+    const relight = Math.max(0, 1 - out / 3);
+    ctx.fillStyle = `rgba(${Math.round(70 + 150 * relight)},${Math.round(30 + 40 * relight)},20,0.9)`;
+    ctx.fillRect(-6, -23.2, 12, 1.4);
+    return;
+  }
+  // Glow around the fire.
+  const glow = ctx.createRadialGradient(0, -27, 1, 0, -27, 22);
+  glow.addColorStop(0, "rgba(255,190,110,0.4)");
+  glow.addColorStop(0.4, "rgba(255,120,50,0.18)");
+  glow.addColorStop(1, "rgba(255,90,30,0)");
+  ctx.fillStyle = glow;
+  ctx.fillRect(-22, -49, 44, 44);
+  // Three tongues of flame, outer to inner.
+  const layers = [["rgba(214,72,24,0.85)", 7, 19], ["rgba(255,150,46,0.95)", 5, 14], ["rgba(255,236,170,1)", 2.6, 8]];
+  layers.forEach(([color, half, height], layer) => {
+    const sway = Math.sin(t * 7 + seed * 2 + layer) * 1.4;
+    const lick = height * (0.88 + 0.12 * Math.sin(t * 13 + seed + layer * 1.9));
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(-half, -22);
+    ctx.bezierCurveTo(-half * 1.1, -22 - lick * 0.45, sway - half * 0.3, -22 - lick * 0.7, sway, -22 - lick);
+    ctx.bezierCurveTo(sway + half * 0.3, -22 - lick * 0.7, half * 1.1, -22 - lick * 0.45, half, -22);
+    ctx.closePath();
+    ctx.fill();
+  });
+}
+
+function drawGround(ctx, level, camera, cos, sin, width, height, horizon, focal, art, { sky: zenith, mist, stone }, lights = new Float32Array(0)) {
   const floorHeight = height - horizon;
   const sky = ctx.createLinearGradient(0, 0, 0, horizon);
   sky.addColorStop(0, zenith);
@@ -407,7 +587,8 @@ function drawGround(ctx, level, camera, cos, sin, width, height, horizon, focal,
   const { canvas, context, tiles, frame } = surface;
   const cached = surface.floorPose;
   const eye = camera.eye ?? PIVOT_HEIGHT;
-  if (cached?.level === level && cached.x === camera.x && cached.y === camera.y &&
+  const lightKey = lights.join(",");
+  if (cached?.level === level && cached.lightKey === lightKey && cached.x === camera.x && cached.y === camera.y &&
       cached.heading === camera.heading && cached.center === camera.center &&
       cached.width === width && cached.floorHeight === floorHeight && cached.eye === eye) {
     ctx.drawImage(canvas, 0, horizon, width, floorHeight);
@@ -423,6 +604,8 @@ function drawGround(ctx, level, camera, cos, sin, width, height, horizon, focal,
   const texelsPerTile = halfAtlas / 2;
   const [mistR, mistG, mistB] = mist;
   const [stoneR, stoneG, stoneB] = stone;
+  const lightCount = lights.length;
+  const rowLightBuffer = new Float32Array(lightCount);
   for (let y = 0, index = 0; y < canvas.height; y++) {
     const forward = eye * focal / ((y + 0.5) / canvas.height * floorHeight);
     const visibility = Math.max(0, 1 - forward / 680);
@@ -430,29 +613,93 @@ function drawGround(ctx, level, camera, cos, sin, width, height, horizon, focal,
     const dy = cos * forward * pixelStep;
     const startX = (camera.x + forward * cos) / TILE + dx * startOffset;
     const startY = (camera.y + forward * sin) / TILE + dy * startOffset;
+    // Only the lights whose pool reaches this row's strip of floor are tested per pixel.
+    let rowLights = 0;
+    if (lightCount) {
+      const segX = dx * samplesPerRow;
+      const segY = dy * samplesPerRow;
+      const segLength2 = segX * segX + segY * segY || 1;
+      for (let k = 0; k < lightCount; k += 6) {
+        const along = Math.max(0, Math.min(1, ((lights[k] - startX) * segX + (lights[k + 1] - startY) * segY) / segLength2));
+        const ox = startX + segX * along - lights[k];
+        const oy = startY + segY * along - lights[k + 1];
+        if (ox * ox + oy * oy < lights[k + 2]) {
+          for (let j = 0; j < 6; j++) rowLightBuffer[rowLights + j] = lights[k + j];
+          rowLights += 6;
+        }
+      }
+    }
     for (let x = 0; x < samplesPerRow; x++, index += 4) {
       const wx = startX + dx * x;
       const wy = startY + dy * x;
-      const tile = grid[Math.floor(wy)]?.[Math.floor(wx)];
+      const tx = Math.floor(wx);
+      const ty = Math.floor(wy);
+      const row = grid[ty];
+      const tile = row?.[tx];
       // The atlas repeats every two world tiles. Masking keeps negative coordinates wrapped.
       const tileX = (Math.floor(wx * texelsPerTile) & (halfAtlas - 1)) + (tile === "B" ? halfAtlas : 0);
       const tileY = (Math.floor(wy * texelsPerTile) & (halfAtlas - 1)) + halfAtlas;
       const sample = (tileY * atlasSize + tileX) * 4;
-      const shade = tile === "~" ? 0.56 : 0.95;
+      let grade = FLOOR_LIGHT.stone;
+      if (tile === "~") grade = FLOOR_LIGHT.shadow;
+      if (tile === "m") grade = FLOOR_LIGHT.mosaic;
+      if (tile === "B") {
+        const fx = wx - tx;
+        const fy = wy - ty;
+        const rim = (fx < 0.08 && row[tx - 1] !== "B") || (fx > 0.92 && row[tx + 1] !== "B") ||
+          (fy < 0.08 && grid[ty - 1]?.[tx] !== "B") || (fy > 0.92 && grid[ty + 1]?.[tx] !== "B");
+        grade = rim ? FLOOR_LIGHT.coping : FLOOR_LIGHT.water;
+      }
       // At grazing angles the texture would shimmer. Blend it into the local stone color.
-      const material = (tile === "B" || tile === "m" ? 1 : 0.7) * Math.min(1, 330 / forward);
-      data[index] = mistR + ((tiles[sample] * material + stoneR * (1 - material)) * shade - mistR) * visibility;
-      data[index + 1] = mistG + ((tiles[sample + 1] * material + stoneG * (1 - material)) * shade - mistG) * visibility;
-      data[index + 2] = mistB + ((tiles[sample + 2] * material + stoneB * (1 - material)) * shade - mistB) * visibility;
+      const material = (tile === "B" || tile === "m" ? 1 : level.index === 0 ? 0.33 : 0.7) * Math.min(1, 330 / forward);
+      data[index] = mistR + ((tiles[sample] * material + stoneR * (1 - material)) * grade[0] - mistR) * visibility;
+      data[index + 1] = mistG + ((tiles[sample + 1] * material + stoneG * (1 - material)) * grade[1] - mistG) * visibility;
+      data[index + 2] = mistB + ((tiles[sample + 2] * material + stoneB * (1 - material)) * grade[2] - mistB) * visibility;
+      if (level.index === 0 && tx >= 4 && tx <= 9 && ty >= 1 && ty <= 6) {
+        const spill = gateLight(wx, wy) * visibility * (tile === "~" ? 0.27 : 1);
+        data[index] += 64 * spill;
+        data[index + 1] += 30 * spill;
+        data[index + 2] += 5 * spill;
+      }
+      if (rowLights) {
+        let lr = 0;
+        let lg = 0;
+        let lb = 0;
+        for (let k = 0; k < rowLights; k += 6) {
+          const ddx = wx - rowLightBuffer[k];
+          const ddy = wy - rowLightBuffer[k + 1];
+          const d2 = ddx * ddx + ddy * ddy;
+          if (d2 >= rowLightBuffer[k + 2]) continue;
+          const f = 1 - d2 / rowLightBuffer[k + 2];
+          const a = f * f;
+          lr += a * rowLightBuffer[k + 3];
+          lg += a * rowLightBuffer[k + 4];
+          lb += a * rowLightBuffer[k + 5];
+        }
+        if (lr) {
+          // Shade tiles keep most of their darkness: they are the safe route.
+          const gain = (tile === "~" ? 0.14 : 0.3) * visibility;
+          data[index] += lr * gain;
+          data[index + 1] += lg * gain;
+          data[index + 2] += lb * gain;
+        }
+      }
       data[index + 3] = 255;
     }
   }
   context.putImageData(frame, 0, 0);
-  surface.floorPose = { level, x: camera.x, y: camera.y, heading: camera.heading, center: camera.center, width, floorHeight, eye };
+  surface.floorPose = { level, lightKey, x: camera.x, y: camera.y, heading: camera.heading, center: camera.center, width, floorHeight, eye };
   ctx.drawImage(canvas, 0, horizon, width, floorHeight);
 }
 
 const DIRECTION_ROWS = [null, 3, 1, 2, 0]; // back, rear quarter, side, front quarter, front
+
+function gateLight(tileX, tileY) {
+  const dx = tileX - GARDEN_GATE.x / TILE;
+  const dy = Math.abs(tileY - GARDEN_GATE.y / TILE) - 1.17;
+  const falloff = Math.max(0, 1 - (dx * dx + dy * dy) * 0.34);
+  return falloff * falloff;
+}
 const DIRECTION_SOLE = 304 / 320; // packed atlases share a foot baseline
 const SECTOR_ANGLE = Math.PI / 4;
 const SECTOR_HYSTERESIS = Math.PI / 36;
@@ -525,7 +772,7 @@ export function drawPlayerSprite(ctx, sprite, x, groundY, spriteHeight) {
   ctx.restore();
 }
 
-function drawPlayerAnimation(ctx, player, { x, groundY, spriteHeight }, art, invisible) {
+function drawPlayerAnimation(ctx, player, { x, groundY, spriteHeight }, art, invisible, level) {
   const sprite = playerSpriteFrame(player, art);
   const { image, columns, rows } = sprite;
   if (!image.naturalWidth) return;
@@ -550,6 +797,10 @@ function drawPlayerAnimation(ctx, player, { x, groundY, spriteHeight }, art, inv
     ctx.shadowColor = "rgba(94,234,212,0.9)";
     ctx.shadowBlur = 18 + 4 * Math.sin(performance.now() / 180);
   }
+  const inShade = level.isShadowAt?.(player.x, player.y);
+  const nearFire = level.index === 0 && Math.hypot(player.x - GARDEN_GATE.x, player.y - GARDEN_GATE.y) < 85;
+  ctx.filter = inShade ? "brightness(0.72) saturate(0.83)" :
+    nearFire ? "sepia(0.17) brightness(1.05)" : "none";
   drawPlayerSprite(ctx, sprite, x, groundY, spriteHeight);
   ctx.restore();
 }
@@ -567,12 +818,58 @@ function drawDustPuffs(ctx, stride, x, groundY, spriteWidth, spriteHeight) {
   }
 }
 
-function drawObject(ctx, object, x, foot, s, art, nowMs) {
+// A bronze hand-lamp brings the sentry's facing into the world view. Its cast of
+// light tracks the exact same angle as sees(), including the turn toward a beat.
+function drawHandLamp(ctx, side, depth, raised, stunned) {
+  const handX = 5.1;
+  const handY = raised ? -22 : -19;
+  const reach = stunned ? 4 : 25;
+  const poolX = handX + side * reach;
+  const poolY = (1 - depth) * 1.7;
+  ctx.save();
+  ctx.translate(poolX, poolY);
+  ctx.scale(1, 0.21);
+  const light = ctx.createRadialGradient(0, 0, 0, 0, 0, 13);
+  light.addColorStop(0, stunned ? "rgba(255,169,73,.1)" : "rgba(255,179,78,.46)");
+  light.addColorStop(0.5, "rgba(232,138,48,.16)");
+  light.addColorStop(1, "rgba(210,121,44,0)");
+  ctx.fillStyle = light;
+  ctx.fillRect(-13, -13, 26, 26);
+  ctx.restore();
+  if (!stunned) {
+    const spill = ctx.createLinearGradient(handX, handY, poolX, poolY);
+    spill.addColorStop(0, "rgba(255,201,108,.20)");
+    spill.addColorStop(1, "rgba(255,181,82,.025)");
+    ctx.fillStyle = spill;
+    ctx.beginPath();
+    ctx.moveTo(handX, handY);
+    ctx.lineTo(poolX - 8, poolY);
+    ctx.quadraticCurveTo(poolX, poolY + 2, poolX + 8, poolY);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.strokeStyle = "#6d5434";
+  ctx.lineWidth = 0.55;
+  ctx.beginPath();
+  ctx.arc(handX, handY - 0.8, 0.9, Math.PI, 2 * Math.PI);
+  ctx.stroke();
+  ctx.fillStyle = "#4b3726";
+  ctx.fillRect(handX - 1.35, handY - 0.8, 2.7, 3.1);
+  ctx.fillStyle = stunned ? "#bf914f" : "#ffe2a1";
+  ctx.fillRect(handX - 0.8, handY - 0.35, 1.6, 1.85);
+  ctx.fillStyle = "#a17d45";
+  ctx.fillRect(handX - 1.45, handY + 1.6, 2.9, 0.5);
+}
+
+function drawObject(ctx, object, x, foot, s, art, nowMs, viewHeading) {
   ctx.save();
   ctx.translate(x, foot);
   ctx.scale(s, s);
   ctx.fillStyle = object.color;
-  const guardArt = art.sentry?.naturalWidth ? art.sentry : art.guard;
+  const relativeAngle = (object.angle ?? 0) - viewHeading;
+  const facingAway = Math.cos(relativeAngle) > 0.15;
+  const guardArt = facingAway && art.sentryBack?.naturalWidth ? art.sentryBack :
+    art.sentry?.naturalWidth ? art.sentry : art.guard;
   if (object.kind === "guard" && guardArt.naturalWidth) {
     ctx.fillStyle = "rgba(35,35,25,0.34)";
     ctx.beginPath();
@@ -580,7 +877,11 @@ function drawObject(ctx, object, x, foot, s, art, nowMs) {
     ctx.fill();
     const height = 44;
     const width = height * guardArt.naturalWidth / guardArt.naturalHeight;
+    ctx.save();
+    const side = Math.sin(relativeAngle);
+    ctx.scale((side < -0.18 ? -1 : 1) * (1 - 0.18 * Math.abs(side)), 1);
     ctx.drawImage(guardArt, -width / 2, -height, width, height);
+    ctx.restore();
     if (object.alert) {
       const radius = Math.min(1.5, 6 / s);
       ctx.fillStyle = object.color;
@@ -609,24 +910,30 @@ function drawObject(ctx, object, x, foot, s, art, nowMs) {
     ctx.fillStyle = "#443d32";
     ctx.fillRect(-7, -25, 14, 3);
   } else if (object.kind === "camera") drawSecurityCamera(ctx, object.color);
+  else if (object.kind === "brazier") drawBrazier(ctx, object.seed, nowMs, object.out);
   else if (object.prop === "exit") drawExit(ctx, object.color);
   else drawRelic(ctx, object, art.relics, nowMs);
+  if (object.kind === "guard" && Number.isFinite(object.angle)) {
+    const relative = object.angle - viewHeading;
+    drawHandLamp(ctx, Math.sin(relative), Math.cos(relative), object.listening, object.stunned);
+  }
   ctx.restore();
 }
 
 function drawRelic(ctx, object, atlas, nowMs) {
   const intel = object.kind === "intel";
-  const glow = ctx.createRadialGradient(0, -12, 0, 0, -12, 18);
-  glow.addColorStop(0, intel ? "rgba(250,199,111,0.35)" : "rgba(116,248,255,0.7)");
-  glow.addColorStop(1, "transparent");
-  ctx.fillStyle = glow;
-  ctx.globalAlpha = 0.78 + 0.22 * Math.sin(nowMs / 400);
-  ctx.fillRect(-18, -30, 36, 36);
-  ctx.globalAlpha = 1;
   ctx.fillStyle = "rgba(12,17,28,0.48)";
   ctx.beginPath();
   ctx.ellipse(0, -1, 11, 2.4, 0, 0, Math.PI * 2);
   ctx.fill();
+  // Keep the core's pedestal light distinct from the smaller amber intel pool.
+  const glow = ctx.createRadialGradient(0, -12, 2, 0, -12, 18);
+  glow.addColorStop(0, intel ? "rgba(250,199,111,0.37)" : "rgba(116,248,255,0.64)");
+  glow.addColorStop(1, intel ? "rgba(250,199,111,0)" : "rgba(116,248,255,0)");
+  ctx.fillStyle = glow;
+  ctx.globalAlpha = 0.88 + 0.12 * Math.sin(nowMs / 460);
+  ctx.fillRect(-18, -30, 36, 36);
+  ctx.globalAlpha = 1;
   if (atlas?.naturalWidth) {
     const cellWidth = Math.floor(atlas.naturalWidth / 2);
     const width = intel ? 28 : 33;
@@ -672,6 +979,21 @@ function drawExit(ctx, color) {
   ctx.ellipse(0, -1, 15, 4.5, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
+  // A double arch and stepped plinth keep the exit recognizable in grayscale.
+  ctx.strokeStyle = "rgba(157,218,194,0.55)";
+  ctx.beginPath();
+  ctx.moveTo(-10, -2);
+  ctx.lineTo(-10, -22);
+  ctx.quadraticCurveTo(0, -36, 10, -22);
+  ctx.lineTo(10, -2);
+  ctx.moveTo(-10, -19);
+  ctx.lineTo(-7, -19);
+  ctx.moveTo(10, -19);
+  ctx.lineTo(7, -19);
+  ctx.moveTo(-12, -0.5);
+  ctx.lineTo(12, -0.5);
+  ctx.stroke();
+  ctx.strokeStyle = color;
   ctx.beginPath();
   ctx.moveTo(-7, -1);
   ctx.lineTo(-7, -22);

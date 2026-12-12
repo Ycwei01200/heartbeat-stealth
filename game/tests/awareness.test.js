@@ -4,6 +4,30 @@ import { drawOffscreenAlerts } from "../public/src/first-person.js";
 import { Level } from "../public/src/level.js";
 import { Guard, Camera } from "../public/src/guard.js";
 
+test("the gate sentry holds his mark, turns to an audible beat once and follows its origin", () => {
+  const level = new Level(0);
+  const guard = new Guard(level, level.guardDefs.find((def) => def.entryHold));
+  assert.ok(level.lineOfSight(level.start.x, level.start.y, guard.x, guard.y));
+  assert.equal(guard.sees(level.start.x, level.start.y, 1), 0);
+  const start = [guard.x, guard.y];
+  guard.update(0.4);
+  assert.deepEqual([guard.x, guard.y], start);
+  const sound = { x: guard.x - 40, y: guard.y };
+  const angle = guard.angle;
+  assert.ok(guard.hearHeartbeat(sound));
+  guard.update(0.22);
+  assert.notEqual(guard.angle, angle);
+  const remaining = guard.listenTime;
+  assert.equal(guard.hearHeartbeat(sound), false);
+  assert.equal(guard.listenTime, remaining);
+  assert.deepEqual([guard.x, guard.y], start);
+  guard.update(0.55);
+  assert.ok(guard.x < start[0]);
+  guard.stun(1);
+  assert.equal(guard.listenTime, 0);
+  assert.equal(guard.hearHeartbeat(sound), false);
+});
+
 test("guard awareness rises while seen and clamps at 1", () => {
   const guard = new Guard(new Level(0), new Level(0).guardDefs[0]);
   assert.equal(guard.aware, 0);

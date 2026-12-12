@@ -44,10 +44,10 @@ export class Sound {
 
   /** Browsers only allow audio after a user gesture, so this is called on the first key press. */
   unlock() {
-    if (this.ctx) return;
-    const ctx = (this.ctx = new AudioContext());
+    if (this.ctx || typeof globalThis.AudioContext !== "function") return;
+    const ctx = (this.ctx = new globalThis.AudioContext());
     this.master = ctx.createGain();
-    this.master.gain.value = 0.8;
+    this.master.gain.value = this.muted ? 0 : 0.8;
     this.master.connect(ctx.destination);
 
     // SFX and music each feed the master; both also feed one reverb send (wet 0.25).
@@ -442,6 +442,117 @@ export class Sound {
   }
 
   /** Guard noticed something. */
+  /** The wire handle taps the lantern hood as a listening sentry arrests his stride. */
+  lanternCatch(dx, dy, heading) {
+    if (!this.ctx || this.muted) return;
+    const distance = Math.hypot(dx, dy);
+    const proximity = 1 - distance / 280;
+    if (proximity <= 0.02) return;
+    let output = this.sfx;
+    if (this.ctx.createStereoPanner) {
+      const panner = this.ctx.createStereoPanner();
+      const lateral = dy * Math.cos(heading) - dx * Math.sin(heading);
+      panner.pan.value = 0.86 * lateral / Math.max(1, distance);
+      panner.connect(this.sfx);
+      output = panner;
+    }
+    const t = this.ctx.currentTime;
+    const pitch = jitter(765);
+    const strength = 0.12 * proximity;
+    this._tone(pitch, t, strength, 0.16, "sine", output);
+    this._tone(pitch * 2.71, t, strength * 0.31, 0.085, "sine", output);
+    this._tone(pitch * 1.06, t + 0.043, strength * 0.24, 0.08, "triangle", output);
+  }
+
+  /** Pebble lands: two quick stone knocks, panned to where it fell. */
+  stoneClack(dx, dy, heading) {
+    if (!this.ctx || this.muted) return;
+    const ctx = this.ctx;
+    const distance = Math.hypot(dx, dy);
+    const proximity = Math.max(0.15, 1 - distance / 400);
+    let output = this.sfx;
+    if (ctx.createStereoPanner) {
+      const panner = ctx.createStereoPanner();
+      const lateral = dy * Math.cos(heading) - dx * Math.sin(heading);
+      panner.pan.value = 0.8 * lateral / Math.max(1, distance);
+      panner.connect(this.sfx);
+      output = panner;
+    }
+    [0, 0.09].forEach((delay, i) => {
+      const duration = 0.05;
+      const buffer = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * duration), ctx.sampleRate);
+      const samples = buffer.getChannelData(0);
+      for (let j = 0; j < samples.length; j++) samples[j] = (Math.random() * 2 - 1) * (1 - j / samples.length) ** 6;
+      const noise = ctx.createBufferSource();
+      noise.buffer = buffer;
+      const filter = ctx.createBiquadFilter();
+      filter.type = "bandpass";
+      filter.frequency.value = jitter(i ? 1900 : 2600);
+      filter.Q.value = 3;
+      const gain = ctx.createGain();
+      gain.gain.value = (i ? 0.22 : 0.4) * proximity;
+      noise.connect(filter).connect(gain).connect(output);
+      noise.start(ctx.currentTime + delay);
+    });
+  }
+
+  /** Fire smothered: a falling hiss. */
+  douse() {
+    if (!this.ctx || this.muted) return;
+    const ctx = this.ctx;
+    const duration = 0.6;
+    const buffer = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * duration), ctx.sampleRate);
+    const samples = buffer.getChannelData(0);
+    for (let i = 0; i < samples.length; i++) samples[i] = (Math.random() * 2 - 1) * (1 - i / samples.length) ** 2;
+    const noise = ctx.createBufferSource();
+    noise.buffer = buffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = "highpass";
+    filter.frequency.setValueAtTime(3200, ctx.currentTime);
+    filter.frequency.exponentialRampToValueAtTime(900, ctx.currentTime + duration);
+    const gain = ctx.createGain();
+    gain.gain.value = 0.18;
+    noise.connect(filter).connect(gain).connect(this.sfx);
+    noise.start();
+  }
+
+  /** A brazier catches again: a soft whump, quieter with distance. */
+  relight(dx, dy) {
+    if (!this.ctx || this.muted) return;
+    const proximity = 1 - Math.hypot(dx, dy) / 450;
+    if (proximity <= 0.05) return;
+    this._tone(jitter(110), this.ctx.currentTime, 0.12 * proximity, 0.35, "sine", this.sfx);
+  }
+
+  /** Letting a held breath go: a short rush of air. */
+  gasp() {
+    if (!this.ctx || this.muted) return;
+    const ctx = this.ctx;
+    const duration = 0.45;
+    const buffer = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * duration), ctx.sampleRate);
+    const samples = buffer.getChannelData(0);
+    for (let i = 0; i < samples.length; i++) {
+      const k = i / samples.length;
+      samples[i] = (Math.random() * 2 - 1) * Math.sin(Math.PI * Math.min(1, k * 1.6)) * (1 - k);
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = "bandpass";
+    filter.frequency.value = jitter(1100);
+    filter.Q.value = 0.8;
+    const gain = ctx.createGain();
+    gain.gain.value = 0.2;
+    noise.connect(filter).connect(gain).connect(this.sfx);
+    noise.start();
+  }
+
+  /** A soft swish as the pebble leaves her hand. */
+  throwSwish() {
+    if (!this.ctx || this.muted) return;
+    this._tone(jitter(420), this.ctx.currentTime, 0.035, 0.12, "triangle", this.sfx);
+  }
+
   suspicious() {
     this.blip(660, 0.12, 0.12, "square");
     setTimeout(() => this.blip(990, 0.12, 0.1, "square"), 110);

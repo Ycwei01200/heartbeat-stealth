@@ -27,10 +27,20 @@ of the numbers changes, and the HUD always says **SAMPLE PULSE**.
 
 The first level teaches the game as you play: eight short prompts at the bottom of the screen
 (walk, look, the heartbeat ring, sneak, Shadow, vanish, pulse attack, the core). Each one clears when
-you do it. **Tab** skips them, and the browser remembers that you have seen them.
+you do it. **K** skips them, and the browser remembers that you have seen them.
 
 The game files in `game/public/` also run from any static web host. With no game server there is no
 phone connection, so the title screen offers the sample run straight away (press **Enter**).
+
+### Judge quick test (3 minutes)
+
+1. Press **T** on the title screen for the sample pulse.
+2. Stand still in the shade and watch Shadow charge; hold **P** to fake panic and watch the rings grow
+   and the nearest guard turn toward you.
+3. Hold **Q** and throw a pebble at a brazier: the fire goes out and the spot becomes shade.
+4. Hold **C** next to a patrol to hold your breath, then hear the gasp.
+5. Grab the core, survive the alarm, reach the exit. On the results screen press **L** to save the
+   run's numbers (pulse rise at the alarm, time back to baseline, breathing).
 
 ### What makes it different
 
@@ -73,6 +83,17 @@ All of it is relative to **your own baseline**, measured in a 20-second calibrat
 
 Tap **F** to spend 35% Shadow on a pulse attack. It fires on the next beat and temporarily stuns guards
 it reaches in clear line of sight. Walls block the attack, and cameras keep working.
+Each site gives you three pebbles. Hold **Q** to see where one will land, then release to throw it:
+the clack pulls patrols within earshot over to look, even off an investigation, which opens a gap to slip past.
+Throw it at a burning brazier and the fire goes out for 20 seconds: the pool around it becomes shade until the
+fire relights or a patrol walks past with his lantern. Standing in firelight makes you easier to spot.
+
+Hold **C** to hold your breath: for up to 3 seconds your heartbeat rings shrink to about a third, then you gasp
+and they grow for a moment. It changes the noise, not your measured pulse, so timing it is the skill.
+
+A guard who actually sees you no longer glances once and leaves: he sweeps two or three spots around where you
+were and shouts for the nearest free patrol to help.
+
 After each of the first two levels, pick one of three randomly dealt tarot upgrades.
 Use **← / →** to focus a card and **Enter** to choose it, or press **1–3** for a quick pick.
 Your picks stack for the current run and can strengthen the attack or make stealth more sustainable.
@@ -112,8 +133,8 @@ The HUD then says **LIVE · SmartSpectra · laptop camera**.
 
 The SDK only sends readings once it sees you **down to mid-chest**, not just your face: sit back
 about 1 m or tilt the screen back, with light in front of you. Until then the window repeats the
-SDK's hint every 10 s. The helper measures pulse only by default (`BREATHING=1 npm start` adds
-breathing, which the game does not use yet).
+SDK's hint every 10 s. The helper sends pulse and breathing rate by default; slow breathing (12 breaths a minute or fewer)
+charges Shadow faster in the game. `BREATHING=0 npm start` asks the SDK for pulse only.
 
 ### 1b. Phone app (camera on a stand, away from the screen)
 
@@ -160,7 +181,7 @@ lamps, sit fairly still. The first pulse value takes about 12 seconds.
 `WASD` moves relative to your view · click the game, then move the **mouse** to orbit and look up or down ·
 `←` / `→` turn the view with the keyboard · scroll to adjust the third-person camera distance ·
 `V` toggles overhead view ·
-`Shift` sneak · `Space` vanish · `F` pulse attack · `1`–`3` choose tarot · `N` mute · `Esc` back to title.
+`Shift` sneak · `Space` vanish · `F` pulse attack · hold `Q` to aim a pebble, release to throw · hold `C` to hold your breath · `1`–`3` choose tarot · `G` cinematic effects on/off · `N` mute · `Esc` or `H` pause during a mission.
 Sample run only: hold `P` to act out panic.
 
 Direction follows your input immediately, with a short acceleration and a quicker stop on release.
@@ -168,7 +189,9 @@ In open space, acceleration and braking cover the same distance across frame rat
 Diagonal input uses the same top speed as a single key. Iona's round body slides along walls using
 the MIT-licensed [`collisions`](https://github.com/Sinova/Collisions) library vendored in
 `game/public/vendor/collisions`. A small corner assist helps when you catch the edge of an opening.
-Press `H` to pause and show controls, then `H` or `Esc` to resume.
+When Iona pushes into a wall, blocked movement loses speed. Releasing the keys during a wall slide
+brakes her along the wall. Click **Pause** to review controls, resume, or return to the title.
+Leaving the game window pauses the mission until you resume it.
 
 Iona turns toward her travel direction and keeps that facing when she stops. Both views use eight
 directions with separate walk and sneak step lengths. The regular walk uses a six-pose stride with
@@ -177,6 +200,8 @@ markers, and spreading heartbeat waves. It marks every guard, faded while out of
 nearby patrols are moving ahead, behind, or on both sides of your position.
 
 ## Roman sites
+
+The [character and garden art plan](docs/character-and-garden-art-plan.md) records the playable costume changes, the opening sentry encounter, screenshots and playtest criteria.
 
 - **Peristyle Garden** has marble columns that block sight and a shaded portico opening.
 - **Stabian Baths** has a central mosaic crossing and side routes. The pools block movement, but
@@ -205,6 +230,9 @@ Tests: `cd game && npm test`.
   breathing rate, framing hint) are sent, and only to the laptop address you type in.
 - The game server keeps readings in memory for the current session only and writes nothing to disk.
   Close the page or stop the server and they are gone.
+- The run report is saved only when you press **L** on the results screen, as a file in your own
+  downloads folder. Delete that file to delete it.
+- The laptop helper turns the SDK's telemetry off. The phone app uses the SDK's default (see below).
 - The SDK sends its own anonymous usage telemetry to Presage (session summaries, no video or vitals values,
   per Presage's documentation). See the SDK's privacy documentation and the Presage terms of service.
 - SDK confidence is shown as *SDK confidence*, not as accuracy. Readings are camera-based estimates for a game.

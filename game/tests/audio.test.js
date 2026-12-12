@@ -134,6 +134,7 @@ const SFX_METHODS = [
   ["thump", [0, 60, 0.3]],
   ["blip", [880, 0.08, 0.15, "triangle"]],
   ["footstep", [true, 0.1]],
+  ["lanternCatch", [20, 0, -Math.PI / 2]],
   ["suspicious", []],
   ["caught", []],
   ["pickup", []],
@@ -199,6 +200,17 @@ test("unlock twice does not create a second context or second scheduler", () => 
   sound.startMusicScheduler();
   assert.equal(sound.ctx, ctx);
   assert.equal(sound.musicTimer, timer);
+});
+
+test("a browser without Web Audio can enter play, and mute survives a later unlock", () => {
+  delete globalThis.AudioContext;
+  sound.unlock();
+  sound.lanternCatch(0, 40, 0);
+  assert.equal(sound.ctx, null);
+  sound.toggleMute();
+  globalThis.AudioContext = FakeAudioContext;
+  sound.unlock();
+  assert.equal(sound.master.gain.value, 0);
 });
 
 test("setScene works for every scene, ignores unknown names and repeats", () => {
@@ -326,6 +338,30 @@ test("toggleMute silences master and restores it", () => {
   sound.toggleMute();
   assert.equal(sound.master.gain.value, 0.8);
   assert.equal(sound.muted, false);
+});
+
+test("the listening sentry's lantern follows screen direction and fades over distance", (t) => {
+  sound.unlock();
+  const ctx = sound.ctx;
+  ctx.createStereoPanner = () => Object.assign(new FakeNode(ctx), { pan: new FakeParam() });
+  const tone = t.mock.method(sound, "_tone", () => {});
+  function strike(dx, dy, heading) {
+    sound.lanternCatch(dx, dy, heading);
+    const [, , volume, , , output] = tone.mock.calls.at(-1).arguments;
+    assert.equal(output.targets[0], sound.sfx);
+    return { pan: output.pan.value, volume };
+  }
+  const near = strike(0, 40, 0);
+  const far = strike(0, 160, 0);
+  assert.ok(near.pan > 0 && far.pan === near.pan);
+  assert.ok(near.volume > far.volume);
+  assert.ok(strike(0, 40, Math.PI).pan < 0);
+  assert.equal(strike(0, 0, 0).pan, 0);
+  const calls = tone.mock.callCount();
+  sound.lanternCatch(400, 0, 0);
+  sound.toggleMute();
+  sound.lanternCatch(10, 0, 0);
+  assert.equal(tone.mock.callCount(), calls);
 });
 
 test("stop and dispose clear the scheduler interval", () => {

@@ -1,0 +1,40 @@
+# Publishes the browser game (game/public) to GitHub Pages so anyone can play the sample-pulse run.
+# The repository starts private, where free accounts cannot use Pages, so for now it only runs when
+# started by hand. Once the repo is public: set Pages to "GitHub Actions" in the repository settings
+# and uncomment the push trigger below.
+name: Web demo
+
+on:
+  # push:
+  #   branches: [main]
+  #   paths: ["game/public/**", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Test
+        run: cd game && npm ci && npm test
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: game/public
+      - id: deployment
+        uses: actions/deploy-pages@v4

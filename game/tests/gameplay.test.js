@@ -53,17 +53,39 @@ test("a queued attack plays on the wave's beat, renders a stunned guard, and lea
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 640, height: 422 }),
   };
   const browser = {};
+  const browserEvents = {};
+  const documentEvents = {};
+  const menuEvents = {};
+  const startButton = { addEventListener(type, fn) { menuEvents.start = fn; }, focus() { this.focused = true; } };
+  const pauseMenu = {
+    addEventListener(type, fn) { menuEvents[type] = fn; },
+    showModal() { this.open = true; },
+    close() { this.open = false; },
+  };
+  const menu = {
+    "#start-game": startButton,
+    "#pause-menu": pauseMenu,
+    "#pause-game": { addEventListener(type, fn) { menuEvents.pause = fn; } },
+    "#resume-game": { addEventListener(type, fn) { menuEvents.resume = fn; } },
+    "#quit-game": { addEventListener(type, fn) { menuEvents.quit = fn; } },
+  };
+  t.mock.method(Sound.prototype, "unlock", () => {});
   t.mock.method(Sound.prototype, "heartbeat", () => {});
   Object.assign(globalThis, {
     window: browser,
-    document: { getElementById: () => canvas, createElement: () => canvas },
+    document: {
+      getElementById: () => canvas,
+      createElement: () => canvas,
+      querySelector: (selector) => menu[selector],
+      addEventListener(type, fn) { documentEvents[type] = fn; },
+    },
     location: { protocol: "http:", host: "localhost" },
     WebSocket: class {},
     Image: class {
       naturalWidth = 1536;
       naturalHeight = 1024;
     },
-    addEventListener() {},
+    addEventListener(type, fn) { browserEvents[type] = fn; },
     requestAnimationFrame() {},
   });
   await import("../public/src/game.js");
@@ -71,6 +93,8 @@ test("a queued attack plays on the wave's beat, renders a stunned guard, and lea
   tracker.push(72, 0.9, performance.now());
   tracker.baseline = 72;
   loadLevel(0);
+  assert.equal(startButton.hidden, true);
+  assert.equal(menu["#pause-game"].hidden, false);
   press("enter");
   step(0.02);
   const { tutorial } = browser.__hb;
@@ -91,11 +115,34 @@ test("a queued attack plays on the wave's beat, renders a stunned guard, and lea
   step(0.1);
   keys.delete("w");
   assert.equal(state.controlsOpen, true);
+  assert.equal(pauseMenu.open, true);
   assert.equal(state.cur.time, playTime, "opening controls pauses the level");
   assert.equal(state.player.x, 60);
   press("escape");
   assert.equal(state.controlsOpen, false);
+  assert.equal(pauseMenu.open, false);
   assert.equal(state.mode, "play");
+  press("escape");
+  assert.equal(state.controlsOpen, true, "Escape pauses the mission");
+  press("escape");
+  assert.equal(state.mode, "play");
+  keys.add("w");
+  state.escape = 12;
+  document.hidden = true;
+  documentEvents.visibilitychange();
+  assert.equal(state.controlsOpen, true, "hiding the tab pauses during an escape");
+  assert.equal(keys.size, 0, "pausing clears held movement keys");
+  step(0.2);
+  assert.equal(state.escape, 12, "the escape clock is frozen while paused");
+  document.hidden = false;
+  documentEvents.visibilitychange();
+  assert.equal(state.controlsOpen, true, "returning to the tab waits for an explicit resume");
+  menuEvents.resume();
+  browserEvents.keydown({ key: "w", repeat: true });
+  assert.equal(keys.has("w"), false, "a held key must be released and pressed again after resume");
+  browserEvents.keydown({ key: "Tab", preventDefault() { assert.fail("Tab must retain native focus navigation"); } });
+  keys.delete("tab");
+  state.escape = 0;
   keys.add("arrowright");
   step(0.1);
   keys.delete("arrowright");
@@ -220,4 +267,12 @@ test("a queued attack plays on the wave's beat, renders a stunned guard, and lea
   press("1");
   assert.equal(state.levelIndex, 2);
   assert.deepEqual(state.tarot, [chosen, quickPick]);
+  menuEvents.pause();
+  menuEvents.quit();
+  assert.equal(state.mode, "title");
+  assert.equal(pauseMenu.open, false);
+  assert.equal(startButton.hidden, false);
+  assert.equal(startButton.focused, true);
+  menuEvents.start();
+  assert.equal(state.mode, "calibrate", "the title button starts the same calibration as Enter");
 });

@@ -9,55 +9,30 @@ const rgba = (r, g, b, a) => `rgba(${r},${g},${b},${clamp01(a).toFixed(3)})`;
  * @param {CanvasRenderingContext2D} ctx
  * @param {number} w canvas width
  * @param {number} h canvas height
- * @param {{beat?: number, stress?: number, detection?: number, nowMs?: number}} [opts]
- *   beat: heartbeat envelope 0..1 (1 exactly on a beat). stress: 0..1. detection: 0..1. nowMs: animation clock.
+ * @param {{beat?: number, stress?: number, detection?: number}} [opts]
+ *   beat: heartbeat envelope 0..1 (1 exactly on a beat). stress: 0..1. detection: 0..1.
  */
-export function drawHeartbeatPulse(ctx, w, h, { beat = 0, stress = 0, detection = 0, nowMs = 0 } = {}) {
+export function drawHeartbeatPulse(ctx, w, h, { beat = 0, stress = 0, detection = 0 } = {}) {
   const b = clamp01(beat);
   const s = clamp01(stress);
   const d = clamp01(detection);
   const cx = w / 2;
   const cy = h / 2;
-  const innerR = h * 0.38 * (1 - 0.04 * b);
-  const outerR = h * 0.9;
-  const a = 0.12 + 0.33 * s + 0.25 * b * (0.3 + s);
+  const innerR = Math.min(w, h) * 0.42;
+  const outerR = Math.hypot(cx, cy);
+  const a = 0.13 + 0.16 * s + 0.18 * b * (0.4 + 0.6 * s);
 
   ctx.save();
   const vignette = ctx.createRadialGradient(cx, cy, innerR, cx, cy, outerR);
-  vignette.addColorStop(0, rgba(70, 0, 12, 0));
-  vignette.addColorStop(1, rgba(70, 0, 12, a));
+  vignette.addColorStop(0, rgba(42, 12, 25, 0));
+  vignette.addColorStop(0.55, rgba(62, 13, 31, a * 0.45));
+  vignette.addColorStop(1, rgba(53, 9, 25, a));
   ctx.fillStyle = vignette;
   ctx.fillRect(0, 0, w, h);
 
   if (d > 0) {
-    const glowA = 0.55 * d * (0.75 + 0.25 * Math.sin(nowMs / 90));
-    const edge = 90;
-    const strong = rgba(244, 63, 94, glowA);
-    const clear = rgba(244, 63, 94, 0);
-
-    const top = ctx.createLinearGradient(0, 0, 0, edge);
-    top.addColorStop(0, strong);
-    top.addColorStop(1, clear);
-    ctx.fillStyle = top;
-    ctx.fillRect(0, 0, w, edge);
-
-    const bottom = ctx.createLinearGradient(0, h, 0, h - edge);
-    bottom.addColorStop(0, strong);
-    bottom.addColorStop(1, clear);
-    ctx.fillStyle = bottom;
-    ctx.fillRect(0, h - edge, w, edge);
-
-    const left = ctx.createLinearGradient(0, 0, edge, 0);
-    left.addColorStop(0, strong);
-    left.addColorStop(1, clear);
-    ctx.fillStyle = left;
-    ctx.fillRect(0, 0, edge, h);
-
-    const right = ctx.createLinearGradient(w, 0, w - edge, 0);
-    right.addColorStop(0, strong);
-    right.addColorStop(1, clear);
-    ctx.fillStyle = right;
-    ctx.fillRect(w - edge, 0, edge, h);
+    const edge = Math.min(96, Math.min(w, h) * 0.15);
+    drawEdgeGlow(ctx, w, h, edge, rgba(244, 75, 100, 0.46 * d), rgba(244, 75, 100, 0));
   }
   ctx.restore();
 }
@@ -68,9 +43,8 @@ export function drawHeartbeatPulse(ctx, w, h, { beat = 0, stress = 0, detection 
  * @param {number} w
  * @param {number} h
  * @param {number} amount 0..1 (0 draws nothing)
- * @param {number} [nowMs] animation clock for the shimmer drift
  */
-export function drawHiddenGrade(ctx, w, h, amount, nowMs = 0) {
+export function drawHiddenGrade(ctx, w, h, amount) {
   if (!(amount > 0.001)) return;
   const k = clamp01(amount);
 
@@ -88,19 +62,12 @@ export function drawHiddenGrade(ctx, w, h, amount, nowMs = 0) {
   ctx.fillStyle = rgba(60, 150, 160, 0.11 * k);
   ctx.fillRect(0, 0, w, h);
 
-  // Faint horizontal shimmer lines every 4 px, drifting with time.
-  const drift = (Number(nowMs) / 40) % 4;
-  ctx.fillStyle = rgba(190, 245, 245, 1);
-  ctx.globalAlpha = 0.04 * k;
-  for (let y = drift; y < h; y += 4) {
-    ctx.fillRect(0, y, w, 1);
-  }
+  const edge = Math.min(112, Math.min(w, h) * 0.17);
+  drawEdgeGlow(ctx, w, h, edge, rgba(77, 178, 191, 0.24 * k), rgba(77, 178, 191, 0));
+  ctx.restore();
+}
 
-  // Soft teal edge glow.
-  ctx.globalAlpha = 1;
-  const edge = 120;
-  const glow = rgba(60, 150, 160, 0.22 * k);
-  const clear = rgba(60, 150, 160, 0);
+function drawEdgeGlow(ctx, w, h, edge, glow, clear) {
   const sides = [
     [ctx.createLinearGradient(0, 0, 0, edge), 0, 0, w, edge],
     [ctx.createLinearGradient(0, h, 0, h - edge), 0, h - edge, w, edge],
@@ -113,8 +80,6 @@ export function drawHiddenGrade(ctx, w, h, amount, nowMs = 0) {
     ctx.fillStyle = gradient;
     ctx.fillRect(x, y, rw, rh);
   }
-
-  ctx.restore();
 }
 
 const GRAIN_SIZE = 128;

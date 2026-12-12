@@ -33,6 +33,24 @@ export class PulseTracker {
     this.calibrationSamples = null;
     this.history = []; // { tMs, raw, smoothed }
     this.breathingRpm = null;
+    this.breathingAtMs = null;
+    this.breathingHistory = []; // { tMs, rpm }
+  }
+
+  /** Records one breathing-rate reading (breaths per minute). */
+  pushBreathing(rpm, nowMs) {
+    if (!Number.isFinite(rpm) || rpm < 2 || rpm > 60) return false;
+    this.breathingRpm = rpm;
+    this.breathingAtMs = nowMs;
+    this.breathingHistory.push({ tMs: nowMs, rpm });
+    if (this.breathingHistory.length > 2000) this.breathingHistory.shift();
+    return true;
+  }
+
+  /** The latest breathing rate, or null when none arrived in the last 12 seconds. */
+  breathing(nowMs) {
+    if (this.breathingAtMs == null || nowMs - this.breathingAtMs > 12000) return null;
+    return this.breathingRpm;
   }
 
   /** Adds one SDK reading. Returns true if it was accepted. */
@@ -167,7 +185,7 @@ export class LiveSignal {
         const ok = this.tracker.push(m.bpm, m.confidence, performance.now());
         if (ok) this.listeners.forEach((fn) => fn(m));
       } else if (m.type === "breathing") {
-        this.tracker.breathingRpm = m.rpm;
+        this.tracker.pushBreathing(m.rpm, performance.now());
       } else if (m.type === "status") {
         this.phoneStatus = m.status;
         this.phoneHint = m.hint;
@@ -212,6 +230,9 @@ export class MockSignal {
     this.keys = keys ?? new Set();
     this.panicking = false;
     this.tension = 0; // 0..1, set by the game every frame
+    this.breathRpm = 15;
+    this.calmFor = 0; // seconds of low tension, which slows the sample breathing
+    this.nextBreathMs = 0;
     if (!keys && typeof addEventListener === "function") {
       addEventListener("keydown", (e) => this.keys.add(e.key.toLowerCase()));
       addEventListener("keyup", (e) => this.keys.delete(e.key.toLowerCase()));
@@ -251,6 +272,14 @@ export class MockSignal {
     }
     if (this.panicking && !this.keys.has("p") && this.target <= settle) this.panicking = false;
     this.current += (this.target - this.current) * Math.min(1, dt * 0.8);
+    // Sample breathing: settles slow (about 10/min) after a few calm seconds, quickens with tension.
+    this.calmFor = this.tension < 0.12 && !this.panicking ? this.calmFor + dt : 0;
+    const breathTarget = this.panicking ? 24 : this.calmFor > 4 ? 10 : 14 + 8 * this.tension;
+    this.breathRpm += (breathTarget - this.breathRpm) * Math.min(1, dt * 0.35);
+    if (nowMs >= this.nextBreathMs) {
+      this.nextBreathMs = nowMs + 2500 + Math.random() * 1000;
+      this.tracker.pushBreathing(this.breathRpm + (Math.random() - 0.5), nowMs);
+    }
     if (nowMs >= this.nextReadingMs) {
       this.nextReadingMs = nowMs + 800 + Math.random() * 600;
       const bpm = this.current + (Math.random() - 0.5) * 4;

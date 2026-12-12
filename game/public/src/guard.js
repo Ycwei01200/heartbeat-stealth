@@ -14,19 +14,26 @@ export class Guard {
     this.startsDormant = dormant; // scare guards wait hidden until the player walks into their trigger
     this.loop = def.path.map(([x, y]) => ({ x: (x + 0.5) * TILE, y: (y + 0.5) * TILE }));
     this.waitTime = def.wait;
+    this.entryHold = def.entryHold ?? 0;
+    this.entryAngle = (def.heading ?? 0) * Math.PI / 180;
     this.reset();
   }
 
   reset() {
     this.x = this.loop[0].x;
     this.y = this.loop[0].y;
-    this.angle = 0;
+    this.angle = this.entryAngle;
     this.loopIndex = 0;
     this.route = [];
-    this.wait = 0;
+    this.wait = this.entryHold;
     this.state = "patrol";
     this.investigateTimer = 0;
+    this.searchPoints = []; // after reaching a noise or sighting, nearby spots still to check
     this.alertFlash = 0;
+    this.heardFlash = 0;
+    this.lured = false;
+    this.listenTime = 0;
+    this.listenAngle = this.angle;
     this.speedBoost = 1;
     this.stunned = 0;
     this.aware = 0;
@@ -46,12 +53,14 @@ export class Guard {
   stun(seconds) {
     this.stunned = Math.max(this.stunned, seconds);
     this.alertFlash = 0;
+    this.listenTime = 0;
+    this.heardFlash = 0;
   }
 
   /** Scare guard bursts out and heads straight for where the player is. */
   wake(target) {
     this.dormant = false;
-    this.hear(target);
+    this.hear(target, { search: 2 });
     this.alertFlash = 1.5;
   }
 
@@ -64,7 +73,11 @@ export class Guard {
     return FOV;
   }
 
-  hear(point) {
+  /**
+   * Go and look at a point. `search` extra spots around it are checked afterwards, so a guard
+   * who actually saw you sweeps the area instead of glancing once and leaving.
+   */
+  hear(point, { search = 0, random = Math.random } = {}) {
     if (this.stunned > 0) return false;
     if (this.state === "investigate" && this.investigateTimer > 0) return false;
     const route = this.level.path(this, point);
@@ -73,9 +86,41 @@ export class Guard {
     if (!route.length && !sameTile) return false;
     this.state = "investigate";
     this.route = route;
+    this.searchPoints = searchSpots(this.level, point, search, random);
     this.investigateTimer = 0;
     this.wait = 0;
     this.alertFlash = 1;
+    return true;
+  }
+
+  /** Commit to the first audible wave. Additional beats cannot pin the sentry in place. */
+  hearHeartbeat(point) {
+    if (this.dormant || this.state !== "patrol" || !this.hear(point)) return false;
+    this.listenTime = 0.58;
+    this.lured = false;
+    this.listenAngle = Math.atan2(point.y - this.y, point.x - this.x);
+    this.heardFlash = 1.6;
+    return true;
+  }
+
+  /**
+   * A thrown pebble clacked nearby: stop, turn toward it, then walk over to look. Unlike a
+   * heartbeat it can pull a guard off an investigation, which is what makes it a tool.
+   */
+  hearNoise(point) {
+    if (this.dormant || this.stunned > 0) return false;
+    const before = { state: this.state, investigateTimer: this.investigateTimer };
+    this.state = "patrol";
+    this.investigateTimer = 0;
+    if (!this.hear(point)) {
+      this.state = before.state;
+      this.investigateTimer = before.investigateTimer;
+      return false;
+    }
+    this.listenTime = 0.45;
+    this.lured = true; // the HUD explains a pebble differently from a heartbeat
+    this.listenAngle = Math.atan2(point.y - this.y, point.x - this.x);
+    this.heardFlash = 1.6;
     return true;
   }
 
@@ -86,12 +131,21 @@ export class Guard {
       return;
     }
     this.alertFlash = Math.max(0, this.alertFlash - dt * 1.5);
+    if (this.listenTime > 0) {
+      const held = Math.min(dt, this.listenTime);
+      this.angle = turnTowards(this.angle, this.listenAngle, held * 6);
+      this.listenTime -= held;
+      dt -= held;
+      if (dt <= 0) return;
+    }
     // Scaled with the player's walk (84) so a chase keeps the same balance as before.
     const speed = (this.state === "investigate" ? 69 : 45) * this.speedBoost;
 
     if (this.wait > 0) {
-      this.wait -= dt;
-      this.angle += Math.sin(performance.now() / 400) * dt * 1.6; // look around
+      const before = this.wait;
+      this.wait = Math.max(0, before - dt);
+      // Advance a small scan on simulation time, including after a paused tab resumes.
+      this.angle += (Math.sin(before * 3) - Math.sin(this.wait * 3)) * 0.26;
       return;
     }
 
@@ -99,8 +153,17 @@ export class Guard {
       if (this.state === "investigate") {
         if (this.investigateTimer === 0) {
           this.investigateTimer = 1;
-          this.wait = 2.2; // look around where the noise was
+          this.wait = this.searchPoints.length ? 1.1 : 2.2; // look around where the noise was
           return;
+        }
+        while (this.searchPoints.length) {
+          const next = this.searchPoints.shift();
+          const route = this.level.path(this, next);
+          if (route.length) {
+            this.route = route;
+            this.investigateTimer = 0;
+            return;
+          }
         }
         this.state = "patrol";
         this.investigateTimer = 0;
@@ -206,6 +269,26 @@ export class Camera {
     if (!this.level.lineOfSight(this.x, this.y, px, py)) return 0;
     return 1 - (d / r) * 0.5;
   }
+}
+
+/** Up to `count` open, reachable tiles 1–3 tiles from a point, spread around it. */
+export function searchSpots(level, point, count, random = Math.random) {
+  if (!count) return [];
+  const cx = Math.floor(point.x / TILE);
+  const cy = Math.floor(point.y / TILE);
+  const spots = [];
+  const start = random() * Math.PI * 2;
+  for (let i = 0; i < count * 3 && spots.length < count; i++) {
+    const angle = start + (i * Math.PI * 2) / (count + 0.5) + random() * 0.6;
+    const reach = 1.5 + random() * 1.5;
+    const tx = Math.round(cx + Math.cos(angle) * reach);
+    const ty = Math.round(cy + Math.sin(angle) * reach);
+    if (level.isWallTile(tx, ty) || spots.some((s) => s.tx === tx && s.ty === ty)) continue;
+    const spot = { x: (tx + 0.5) * TILE, y: (ty + 0.5) * TILE, tx, ty };
+    if (level.path(point, spot).length > 5) continue; // around the corner of a long wall: skip
+    spots.push(spot);
+  }
+  return spots.map(({ x, y }) => ({ x, y }));
 }
 
 export function wrapAngle(a) {

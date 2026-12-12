@@ -80,9 +80,9 @@ const HINTS = {
 
 const sdk = new SmartSpectraSDK({
   apiKey: key,
-  // Pulse only by default: the game does not use breathing yet. BREATHING=1 adds it.
-  // Either way the SDK waits until it sees you down to mid-chest before sending readings.
-  requestedMetrics: process.env.BREATHING === "1" ? [...cardioMetrics, ...breathingMetrics] : [...cardioMetrics],
+  // Pulse and breathing by default (slow breathing charges Shadow faster in the game).
+  // BREATHING=0 asks for pulse only. Either way the SDK waits until it sees you down to mid-chest.
+  requestedMetrics: process.env.BREATHING === "0" ? [...cardioMetrics] : [...cardioMetrics, ...breathingMetrics],
   enableTelemetry: false,
 });
 

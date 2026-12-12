@@ -6,16 +6,20 @@
 // Coordinates in the definitions below are tiles: [column, row].
 
 export const TILE = 40;
+export const DARK_POOL = 88; // px around a doused brazier that count as shade
+export const FIRELIGHT = 80; // px around a burning brazier where watchers see you sooner
+export const DOUSE_SECONDS = 20; // a doused brazier relights by itself after this
 
 export const LEVELS = [
   {
     name: "1 · Peristyle Garden",
-    tip: "Break sight behind marble columns. Shift shrinks your heartbeat ring.",
+    tip: "Watch the sentry's lantern. Follow the shaded flank while he looks away.",
+    entryLookAt: [7, 4],
     map: [
       "################################",
       "#P.....#~~.......#.............#",
-      "#......#~~.......#......C......#",
-      "#......#.mm##.mm.#.............#",
+      "#...~~~#~~.......#......C......#",
+      "#....~~~.mm##.mm.#.............#",
       "#........Om##.mO....m..####....#",
       "#......#.mm...mm.#.....#~~#....#",
       "####.###.........###.###~~#....#",
@@ -35,12 +39,13 @@ export const LEVELS = [
       // The start room is left empty, and the garden guard's loop is timed so that walking
       // straight in at a normal pace meets him walking away, not head-on.
       { path: [[3, 9], [13, 9]], wait: 1.2 },
-      { path: [[15, 6], [15, 2], [9, 2], [9, 6]], wait: 0.8 },
+      { path: [[8, 4], [8, 7], [15, 7], [15, 2], [8, 2]], wait: 4.2, entryHold: 3.2, heading: 45 },
       { path: [[19, 2], [29, 2], [29, 5], [19, 5]], wait: 1.0 },
       { path: [[26, 9], [29, 9], [29, 11], [24, 11], [16, 9]], wait: 1.0 },
       { path: [[19, 13], [30, 13], [30, 14], [19, 14]], wait: 1.4 },
       { path: [[2, 13], [5, 13], [5, 16], [12, 16], [5, 16]], wait: 1.0 },
     ],
+    lights: [[21, 1], [27, 1], [18, 10], [28, 16]], // braziers: tile [column, row]
     cameras: [],
     scares: [],
     lockdownSeconds: 10,
@@ -77,6 +82,7 @@ export const LEVELS = [
       { path: [[9, 13], [17, 13], [17, 16], [9, 16]], wait: 1.0 },
       { path: [[19, 14], [29, 14], [29, 16], [19, 16]], wait: 1.0 },
     ],
+    lights: [[29, 10], [15, 10], [29, 4], [3, 16]], // braziers: tile [column, row]
     cameras: [
       { at: [28, 11], angle: 180, sweep: 50, period: 6 },
       { at: [5, 13], angle: 0, sweep: 40, period: 5 },
@@ -116,6 +122,7 @@ export const LEVELS = [
       { path: [[24, 6], [30, 6], [30, 10], [24, 10]], wait: 1.0 },
       { path: [[24, 12], [30, 12], [30, 16], [24, 16]], wait: 1.2 },
     ],
+    lights: [[13, 9], [18, 9], [16, 12], [26, 1], [28, 16]], // braziers: tile [column, row]
     cameras: [
       { at: [12, 9], angle: -25, sweep: 60, period: 5 },
       { at: [4, 11], angle: 90, sweep: 60, period: 4 },
@@ -151,6 +158,9 @@ export class Level {
     }
     this.guardDefs = def.guards;
     this.cameraDefs = def.cameras;
+    // out: seconds left before a doused brazier relights (0 = burning).
+    this.braziers = (def.lights ?? []).map(([x, y], index) => ({ ...tileCentre([x, y]), seed: index + 1, out: 0 }));
+    for (const l of def.lights ?? []) if (this.isWallTile(...l)) this.problems.push(`brazier ${l} is a wall`);
     this.scares = def.scares.map((s) => ({ ...s, centre: tileCentre(s.trigger) }));
     for (const g of def.guards) for (const p of g.path) if (this.isWallTile(...p)) this.problems.push(`guard waypoint ${p} is a wall`);
     for (const c of def.cameras) if (this.isWallTile(...c.at)) this.problems.push(`camera ${c.at} is a wall`);
@@ -175,8 +185,17 @@ export class Level {
     return this.isWallTile(Math.floor(px / TILE), Math.floor(py / TILE));
   }
 
+  /** Shade tiles, plus the dark pool around a brazier a pebble has put out. */
   isShadowAt(px, py) {
-    return this.grid[Math.floor(py / TILE)]?.[Math.floor(px / TILE)] === "~";
+    if (this.grid[Math.floor(py / TILE)]?.[Math.floor(px / TILE)] === "~") return true;
+    return this.braziers.some((b) => b.out > 0 && Math.hypot(b.x - px, b.y - py) < DARK_POOL &&
+      this.lineOfSight(px, py, b.x, b.y));
+  }
+
+  /** Standing close to a burning brazier makes you easier to spot. */
+  inFirelight(px, py) {
+    return this.braziers.some((b) => !(b.out > 0) && Math.hypot(b.x - px, b.y - py) < FIRELIGHT &&
+      this.lineOfSight(px, py, b.x, b.y));
   }
 
   blocksSightAt(px, py) {

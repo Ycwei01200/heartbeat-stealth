@@ -152,7 +152,7 @@ test("pitch and lateral composition leave the orbit position intact", () => {
 
 test("an idle camera reuses the floor and rotation or a new level redraws it", () => {
   const gradient = { addColorStop() {} };
-  const ctx = new Proxy({ createLinearGradient: () => gradient }, {
+  const ctx = new Proxy({ createLinearGradient: () => gradient, createRadialGradient: () => gradient }, {
     get: (target, key) => target[key] ?? (() => {}),
   });
   let uploads = 0;
@@ -167,8 +167,15 @@ test("an idle camera reuses the floor and rotation or a new level redraws it", (
   };
   const player = { x: 580, y: 380, heading: 0, stride: 0 };
   const level = new Level(0);
-  drawThirdPerson(ctx, level, player, [], 1280, 844, art, false);
-  drawThirdPerson(ctx, level, player, [], 1280, 844, art, false);
+  // Firelight flickers in 24 steps a second; hold the clock so both draws see the same flame.
+  const realNow = performance.now;
+  performance.now = () => 1000;
+  try {
+    drawThirdPerson(ctx, level, player, [], 1280, 844, art, false);
+    drawThirdPerson(ctx, level, player, [], 1280, 844, art, false);
+  } finally {
+    performance.now = realNow;
+  }
   assert.equal(uploads, 1);
   player.heading = 0.2;
   drawThirdPerson(ctx, level, player, [], 1280, 844, art, false);
@@ -199,6 +206,40 @@ test("perspective draws each level backdrop and selects separate core and intel 
   }, false);
   assert.equal(calls.find(([image]) => image === scenery)?.[2], 300);
   assert.deepEqual(calls.filter(([image]) => image === relics).map(([, sx]) => sx), [600, 0]);
+});
+
+test("third-person terrain makes stealth shadows darker than the same lit stone", () => {
+  const gradient = { addColorStop() {} };
+  const ctx = new Proxy({ createLinearGradient: () => gradient }, {
+    get: (target, key) => target[key] ?? (() => {}),
+  });
+  const pixels = new Uint8ClampedArray(8 * 6 * 4);
+  const art = {
+    textures: { naturalWidth: 256, naturalHeight: 256 }, canopy: {}, idle: {},
+    floorSurface: {
+      canvas: { width: 8, height: 6 },
+      context: { putImageData() {} },
+      tiles: new Uint8ClampedArray(256 * 256 * 4).fill(170),
+      frame: { data: pixels },
+    },
+  };
+  const player = { x: 580, y: 380, heading: 0, stride: 0 };
+  const outdoor = new Level(0);
+  const shadow = new Level(0);
+  for (const [y, row] of outdoor.grid.entries()) {
+    for (const [x, tile] of row.entries()) {
+      if (tile === "." || tile === "~" || tile === "m") {
+        row[x] = ".";
+        shadow.grid[y][x] = "~";
+      }
+    }
+  }
+  drawThirdPerson(ctx, outdoor, player, [], 1280, 844, art, false);
+  const lit = pixels.slice();
+  drawThirdPerson(ctx, shadow, player, [], 1280, 844, art, false);
+  const nearest = 4 * (5 * 8 + 4);
+  assert.ok(lit[nearest] - pixels[nearest] >= 35);
+  assert.ok(pixels[nearest + 2] - pixels[nearest] >= 5, "shadows read as cool");
 });
 
 test("patrol cues distinguish two moving guards from a stopped or stunned guard", () => {

@@ -4,17 +4,21 @@ import assert from "node:assert/strict";
 import { chaseDistance } from "../public/src/first-person.js";
 
 const listeners = {};
+const motionPreference = { matches: false };
+let drawCalls;
 const gradient = { addColorStop() {} };
 const context = new Proxy({
   createRadialGradient: () => gradient,
   createLinearGradient: () => gradient,
   measureText: (str) => ({ width: String(str).length * 7 }),
+  translate(x, y) { drawCalls?.push(["translate", x, y]); },
+  fillRect(x, y, w, h) { drawCalls?.push(["fillRect", this.fillStyle, x, y, w, h]); },
 }, { get: (target, key) => target[key] ?? (() => {}) });
 const canvas = {
   getContext: () => context,
   addEventListener(type, fn) { listeners[`canvas:${type}`] = fn; },
 };
-const browser = {};
+const browser = { matchMedia: () => motionPreference };
 Object.assign(globalThis, {
   window: browser,
   document: {
@@ -70,6 +74,60 @@ test("releasing movement brakes within five pixels and settles exactly", () => {
   hb.step(0.25);
   assert.deepEqual({ x: p.x, y: p.y }, stopped);
   assert.equal(p.moving, false);
+});
+
+test("pressing into a solid wall sheds speed before moving sideways", () => {
+  startLevel(0);
+  const p = hb.state.player;
+  const heading = -Math.PI / 2;
+  Object.assign(p, { x: 160, y: 49, heading, facingAngle: heading, facingTarget: heading });
+  walk(0.25, "w");
+  assert.ok(Math.abs(p.y - 49) < 0.001);
+  assert.ok(Math.hypot(p.vx, p.vy) < 0.001, "a stationary character has no retained wall pressure");
+  hb.keys.add("d");
+  hb.step(1 / 60, 1 / 60);
+  hb.keys.delete("d");
+  assert.ok(p.x > 160 && p.x < 161, "the first lateral step accelerates from rest");
+});
+
+test("releasing diagonal input on a wall brakes along the slide direction", () => {
+  startLevel(0);
+  const p = hb.state.player;
+  const heading = -Math.PI / 2;
+  Object.assign(p, { x: 160, y: 49, heading, facingAngle: heading, facingTarget: heading });
+  walk(0.2, "w", "d");
+  assert.ok(p.x > 165 && Math.abs(p.y - 49) < 0.001);
+  assert.ok(p.vx > 0 && Math.abs(p.vy) < 0.001, "retained velocity follows the realized slide");
+  const before = p.x;
+  hb.step(1 / 60, 1 / 60);
+  assert.ok(p.x > before && Math.abs(p.y - 49) < 0.001);
+});
+
+test("changing the OS motion preference suppresses shake and flash while retaining alarm tint", () => {
+  startLevel(0);
+  Object.assign(hb.state, { shake: 1, flash: 1, lockdown: 2 });
+  function frame(reduced) {
+    motionPreference.matches = reduced;
+    drawCalls = [];
+    hb.step(0);
+    const calls = drawCalls;
+    drawCalls = undefined;
+    return calls;
+  }
+  try {
+    const standard = frame(false);
+    const reduced = frame(true);
+    assert.equal(standard[0][0], "translate");
+    assert.equal(reduced[0][0], "fillRect");
+    const hasFill = (calls, style) => calls.some(([op, applied]) => op === "fillRect" && applied === style);
+    assert.ok(hasFill(standard, "rgba(244,63,94,0.45)"));
+    assert.ok(!hasFill(reduced, "rgba(244,63,94,0.45)"));
+    assert.ok(hasFill(reduced, "rgba(244,63,94,0.08)"));
+    walk(0.1, "d");
+    assert.equal(hb.state.player.camLead, 0);
+  } finally {
+    motionPreference.matches = false;
+  }
 });
 
 test("acceleration and braking cover the same ground at 30, 60 and 120 Hz", () => {

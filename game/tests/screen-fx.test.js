@@ -7,12 +7,12 @@ import { drawHeartbeatPulse, drawHiddenGrade, drawGrain } from "../public/src/sc
 function makeFakeCtx() {
   const state = { globalAlpha: 1, globalCompositeOperation: "source-over", fillStyle: "#000000" };
   const stack = [];
-  const calls = { save: 0, restore: 0, fillRect: 0 };
+  const calls = { save: 0, restore: 0, fillRect: 0, rectangles: [] };
   const gradient = () => ({ addColorStop() {} });
   const methods = {
     save() { calls.save++; stack.push({ ...state }); },
     restore() { calls.restore++; const s = stack.pop(); if (s) Object.assign(state, s); },
-    fillRect() { calls.fillRect++; },
+    fillRect(...rect) { calls.fillRect++; calls.rectangles.push(rect); },
     createRadialGradient: gradient,
     createLinearGradient: gradient,
     createPattern: () => null,
@@ -64,6 +64,20 @@ test("drawHeartbeatPulse with no inputs draws only the base vignette", () => {
   drawHeartbeatPulse(ctx, W, H);
   assert.equal(ctx.__calls.fillRect, 1);
   assertBalancedAndRestored(ctx);
+});
+
+test("strong detection stays at the edges of a compact view", () => {
+  const ctx = makeFakeCtx();
+  drawHeartbeatPulse(ctx, 120, 160, { detection: 1 });
+  for (const [, , width, height] of ctx.__calls.rectangles.slice(1)) {
+    assert.ok(width < 30 || height < 30, "keep the center clear");
+  }
+});
+
+test("hidden grading does not draw scanlines across the scene", () => {
+  const ctx = makeFakeCtx();
+  drawHiddenGrade(ctx, W, H, 1, 1000);
+  assert.ok(ctx.__calls.fillRect <= 6, "draw a small number of layers at any view height");
 });
 
 test("drawHiddenGrade keeps save/restore balanced and restores state", () => {
