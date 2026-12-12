@@ -224,15 +224,19 @@ Tests: `cd game && npm test`.
 
 ## Consent and data handling
 
-- The game only measures someone who has chosen to sit in front of the phone and press Start.
-  The camera preview is always visible on the phone, so it is obvious when measuring is on.
-- Camera frames are processed **on the phone** by the SDK. Only numbers (pulse, SDK confidence,
-  breathing rate, framing hint) are sent, and only to the laptop address you type in.
+- The game only measures someone who has chosen to sit in front of the camera and start it. With the
+  laptop helper the webcam light is on and the terminal window shows its status; in the optional
+  phone app the camera preview is always visible.
+- The SDK turns camera frames into numbers. The game only receives those numbers (pulse, SDK
+  confidence, breathing rate, framing hint). The laptop helper sends them to the game on the same
+  computer; the phone app processes frames **on the phone** and sends only to the laptop address you
+  type in.
 - The game server keeps readings in memory for the current session only and writes nothing to disk.
   Close the page or stop the server and they are gone.
 - The run report is saved only when you press **L** on the results screen, as a file in your own
   downloads folder. Delete that file to delete it.
-- The laptop helper turns the SDK's telemetry off. The phone app uses the SDK's default (see below).
+- The laptop helper (the main setup) turns the SDK's telemetry off. The optional phone app uses the
+  SDK's default (see below).
 - The SDK sends its own anonymous usage telemetry to Presage (session summaries, no video or vitals values,
   per Presage's documentation). See the SDK's privacy documentation and the Presage terms of service.
 - SDK confidence is shown as *SDK confidence*, not as accuracy. Readings are camera-based estimates for a game.

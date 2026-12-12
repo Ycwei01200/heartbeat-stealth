@@ -25,8 +25,8 @@ the ring.
 
 That's the whole idea behind Heartbeat Stealth. It's a short stealth game set in a Roman villa at
 night: Iona has to steal a glowing core from a garden, a bath house and a temple treasury. The
-Presage SmartSpectra SDK reads your pulse and breathing from a camera (an Android phone on a stand,
-or the laptop's own webcam), and the game reacts as the numbers come in.
+Presage SmartSpectra SDK reads your pulse and breathing from your laptop's webcam (an Android phone on a stand
+works too), and the game reacts as the numbers come in.
 
 A short calibration learns *your* resting pulse, and from then on everything is relative to it:
 
@@ -76,10 +76,10 @@ From one real-camera run (results screen, L saves these numbers):
 
 ## How I Used the SmartSpectra SDK
 
-I use two signals: pulse rate and breathing rate. On the phone
-that's the Android SDK, `com.presagetech:smartspectra:3.5.0`; on the laptop it's
-`@smartspectra/node-sdk` 3.5.0 on the webcam. Both send the same small messages to the game, so the
-game doesn't care which one is running.
+I use two signals: pulse rate and breathing rate. The main setup is the laptop webcam with
+`@smartspectra/node-sdk` 3.5.0. I started on an Android phone (`com.presagetech:smartspectra:3.5.0`)
+and kept that app as an option. Both send the same small messages to the game, so the game doesn't
+care which one is running.
 
 Everything below changes with your pulse. Ring size, how far a guard's lantern sees, how fast you get spotted,
 whether you can vanish and how fast Shadow charges all come from your pulse and breathing compared
@@ -113,9 +113,9 @@ body, and the results chart shows you how it went. The game makes no health or m
 
 ## Consent and Data Handling
 
-- Only someone who chooses to sit in front of the camera and start is measured. On the phone the
-  camera preview is always visible; the laptop helper prints its status in a terminal window and the
-  webcam light is on.
+- Only someone who chooses to sit in front of the camera and start is measured. The laptop helper
+  prints its status in a terminal window and the webcam light is on while it runs. (In the optional
+  phone app the camera preview is always visible.)
 - The SDK turns the video into numbers. The game only ever receives those numbers (pulse, SDK
   confidence, breathing rate, framing hint), sent to the game server on your own computer or local
   network. [TODO: confirm whether the laptop Node SDK processes video locally, as the phone SDK does.]
@@ -123,9 +123,9 @@ body, and the results chart shows you how it went. The game makes no health or m
   Closing the page or stopping the server deletes them.
 - The run report is saved only when you press L on the results screen, as a file on your own computer.
   Delete the file to delete it.
-- Telemetry: the laptop helper turns the SDK's telemetry off (`enableTelemetry: false`).
-  [TODO: check the phone app: it currently uses the SDK default, which per Presage's documentation sends
-  anonymous session summaries without video or vitals values. Turn it off or state it plainly.]
+- Telemetry: the laptop helper, which is the main setup, turns the SDK's telemetry off
+  (`enableTelemetry: false`). The optional phone app leaves it at the SDK default, which per
+  Presage's documentation sends anonymous session summaries without video or vitals values.
 - No AI service receives any data from the game.
 - SDK confidence is shown as SDK confidence, not accuracy. This is a game for entertainment and
   wellbeing, not a medical device.
@@ -141,7 +141,7 @@ body, and the results chart shows you how it went. The game makes no health or m
 
 ## Code
 
-[TODO: GitHub repo link]. Setup for the phone app, the laptop webcam helper and the game is in the README.
+[TODO: GitHub repo link]. Setup for the laptop webcam helper, the game and the optional phone app is in the README.
 Tests: `cd game && npm test` (122 tests).
 
 ## What I learned
