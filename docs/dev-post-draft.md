@@ -65,8 +65,11 @@ the alarm and every time you were spotted marked on it.
 
 ## Demo
 
-[TODO: embed the video. One take, 2–3 minutes: my face and the game on screen together; steal the
-core, alarm, pulse climbs, I breathe it back down, results chart.]
+{% embed https://youtu.be/CBMwT64c-RU %}
+
+One real-camera run, trimmed to the highlights. I'm top right; the pulse the game is using is top
+left. From 0:58 in the bath house: I steal the core, the alarm goes off, my pulse climbs to 90
+and I breathe it back down.
 
 ![The garden at night, a brazier and the core](https://raw.githubusercontent.com/Ycwei01200/heartbeat-stealth/main/docs/screenshots/cinematic-garden-brazier.jpg)
 
