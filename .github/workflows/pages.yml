@@ -1,13 +1,12 @@
 # Publishes the browser game (game/public) to GitHub Pages so anyone can play the sample-pulse run.
-# The repository starts private, where free accounts cannot use Pages, so for now it only runs when
-# started by hand. Once the repo is public: set Pages to "GitHub Actions" in the repository settings
-# and uncomment the push trigger below.
+# Runs on every push that changes the game, or by hand. Pages is set to "GitHub Actions" in the
+# repository settings.
 name: Web demo
 
 on:
-  # push:
-  #   branches: [main]
-  #   paths: ["game/public/**", ".github/workflows/pages.yml"]
+  push:
+    branches: [main]
+    paths: ["game/public/**", ".github/workflows/pages.yml"]
   workflow_dispatch:
 
 permissions:

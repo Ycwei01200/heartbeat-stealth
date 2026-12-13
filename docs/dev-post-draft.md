@@ -36,7 +36,7 @@ Heartbeat Stealth is a short stealth game set in a Roman villa at night. Iona ha
 core from a garden, a bath house and a temple treasury. The Presage SmartSpectra SDK reads your
 pulse and breathing from your laptop's webcam, and the game reacts as the numbers come in.
 
-**Play it in your browser, no camera needed:** [TODO: web demo link] (press T for the sample pulse)
+**Play it in your browser, no camera needed:** https://ycwei01200.github.io/heartbeat-stealth/ (press T for the sample pulse)
 
 A short calibration learns *your* resting pulse. After that everything is measured against it:
 
@@ -72,11 +72,11 @@ core, alarm, pulse climbs, I breathe it back down, results chart.]
 
 ![A doused brazier and a guard lured by a pebble](https://raw.githubusercontent.com/Ycwei01200/heartbeat-stealth/main/docs/screenshots/brazier-doused.jpg)
 
-[TODO: screenshot of the results chart from the real-camera run]
+![Results screen from a real-camera run: a calm grade per site and my pulse over the whole run](https://raw.githubusercontent.com/Ycwei01200/heartbeat-stealth/main/docs/screenshots/results-chart-live.jpg)
 
 **Try it as a judge (3 minutes, no camera):**
 
-1. Open [TODO: web demo link] and press **T** for the sample pulse.
+1. Open https://ycwei01200.github.io/heartbeat-stealth/ and press **T** for the sample pulse.
 2. Walk with WASD and turn with the mouse. The first site teaches the controls as you go.
 3. Stand still in the shade and watch Shadow charge. Hold **P** to fake panic: the floor rings grow
    and the nearest guard turns toward you.
@@ -113,11 +113,11 @@ baseline follows you down, but never up. Breathing readings older than 12 s are 
 
 | | |
 | --- | --- |
-| Pulse readings | [TODO] readings, one every [TODO] s on average, longest gap [TODO] s |
-| Calibrated baseline | [TODO] bpm |
-| Alarm | [TODO] → [TODO] bpm, back near baseline after [TODO] s |
-| Breathing | average [TODO]/min, slowest [TODO]/min |
-| Time vanished | [TODO] s |
+| Pulse readings | 527 readings, one every 0.7 s on average, longest gap 1.8 s |
+| Calibrated baseline | 79.3 bpm |
+| Alarm (Stabian Baths) | 82.2 → 84.8 bpm, back near baseline after 10.5 s |
+| Breathing | average 14.6/min, slowest 3.4/min |
+| Time vanished | 30.4 s |
 
 **What went wrong, and what's still limited:**
 
@@ -148,21 +148,23 @@ baseline follows you down, but never up. Breathing readings older than 12 s are 
 - Only someone who chooses to sit in front of the camera and start the helper is measured. The
   webcam light is on and the helper's terminal window shows its status while it runs.
 - The SDK turns the video into numbers. The game only ever receives those numbers (pulse, SDK
-  confidence, breathing rate, framing hint), sent to the game server on the same computer. [TODO:
-  confirm whether the Node SDK processes video locally.]
+  confidence, breathing rate, framing hint), sent to the game server on the same computer.
+  Presage's README says no raw video or measured vitals values are sent to them. The SDK does
+  still contact Presage to check the API key: the helper's log shows a usage-verification request.
 - The game server keeps readings in memory for the current session and writes nothing to disk.
   Closing the page or stopping the server deletes them.
 - The run report is saved only when you press L on the results screen, as a file on your own
   computer. Delete the file to delete it.
 - The laptop helper turns the SDK's telemetry off (`enableTelemetry: false`). The optional phone
-  app leaves it at the SDK default, which per Presage's documentation sends anonymous session
-  summaries without video or vitals values.
+  app leaves it at the SDK default, which per Presage's documentation sends session summaries
+  and device-readiness reports, tied to the API key's account, without video frames or vitals
+  values.
 - No AI service receives any data from the game.
 - SDK confidence is shown as SDK confidence, not accuracy. This is a game, not a medical device.
 
 ---
 
-Built with AI assistance (Claude and Codex). [TODO: one line in your own words on what you
-decided and tested yourself.] Credits: Presage SmartSpectra SDK, `ws` (MIT),
+Built with AI assistance (Claude and Codex). I played every real-camera run myself and recorded
+the demo; the numbers and the results chart above come from my own run on 13 December. Credits: Presage SmartSpectra SDK, `ws` (MIT),
 `collisions` by Sinova (MIT), Phaser's `Angle.RotateTo` (MIT). The illustrations were AI-generated
 for this game. Thanks to Presage and the DEV team for running the challenge.
