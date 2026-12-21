@@ -37,7 +37,8 @@ phone connection, so the title screen offers the sample run straight away (press
 1. Press **T** on the title screen for the sample pulse.
 2. Stand still in the shade and watch Shadow charge; hold **P** to fake panic and watch the rings grow
    and the nearest guard turn toward you.
-3. Hold **Q** and throw a pebble at a brazier: the fire goes out and the spot becomes shade. Press
+3. Click the view once (it captures the mouse for looking), then click again to throw a pebble at a
+   brazier: the fire goes out and the spot becomes shade. Press
    **B** to throw one the way a double blink at the laptop camera does. Press **X** to act out talking:
    an orange voice ring, bigger than a calm heartbeat, goes out and nearby patrols come to look.
 4. Hold **C** next to a patrol to hold your breath, then hear the gasp.
