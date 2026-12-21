@@ -3,7 +3,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { TalkGesture, talkOptions, TALK_COOLDOWN_MS, TALK_REACH } from "../public/src/talk.js";
 import { fitCheck, hintCategory } from "../public/src/fit-check.js";
-import { buildReport, guardLine, guardSummary, reportSentences } from "../public/src/report.js";
+import { buildReport, guardLine, guardLineParts, guardSummary, guardTag, reportSentences } from "../public/src/report.js";
+import { groupEventLabels } from "../public/src/chart.js";
 import { CARD_H, CARD_W, drawMemoryCard, guardSummaryText } from "../public/src/memory-card.js";
 import { MockSignal, PulseTracker } from "../public/src/signals.js";
 import { ringReach, UNITS_PER_METRE } from "../public/src/heartbeat.js";
@@ -162,4 +163,29 @@ test("the memory card draws the run, the chapters and the guard report", () => {
   }
   assert.equal(CARD_W, 1200);
   assert.equal(CARD_H, 630);
+});
+
+test("chart labels never overlap, however many events land close together", () => {
+  const measure = (str) => str.length * 7;
+  // A practice run: 40 events within a few pixels of each other, plus a few far apart.
+  const events = [
+    ...Array.from({ length: 40 }, (_, i) => ({ x: 300 + i * 3, label: ["stun", "help", "pebble", "douse"][i % 4], tMs: i })),
+    { x: 120, label: "L3", tMs: 0 }, { x: 125, label: "help", tMs: 1 }, { x: 650, label: "ALARM", tMs: 2 }, { x: 700, label: "escaped", tMs: 3 },
+  ];
+  const marks = groupEventLabels(events, measure, { left: 100, right: 720 });
+  for (let i = 1; i < marks.length; i++) assert.ok(marks[i].left >= marks[i - 1].right + 6, `${marks[i - 1].label} / ${marks[i].label}`);
+  for (const m of marks) assert.ok(m.left >= 100 && m.right <= 720, `${m.label} stays inside the chart`);
+  assert.equal(marks.reduce((n, m) => n + m.events.length, 0), events.length, "every event is in exactly one label");
+  assert.ok(marks.some((m) => /^\d+ events$/.test(m.label)), "a crowd becomes one '<n> events' label");
+  const same = groupEventLabels([{ x: 10, label: "pebble" }, { x: 12, label: "pebble" }], measure, {});
+  assert.deepEqual(same.map((m) => m.label), ["pebble ×2"]);
+  const apart = groupEventLabels([{ x: 10, label: "help" }, { x: 200, label: "stun" }], measure, {});
+  assert.deepEqual(apart.map((m) => m.label), ["help", "stun"], "events far apart keep their own labels");
+});
+
+test("each guard report kind has its own word tag, not only a colour", () => {
+  const tags = ["heard your heartbeat", "heard you speak", "spotted you", "doors sealed"].map((what) => guardTag({ what }));
+  assert.deepEqual(tags, ["HEART", "VOICE", "SEEN", "DOORS"]);
+  assert.equal(guardTag({ what: "spotted you", practice: true }), "PRACTICE");
+  assert.equal(guardLineParts({ atSecond: 1, what: "heard you speak", guard: "guard A" }).tag, "VOICE");
 });

@@ -301,8 +301,27 @@ const pauseButton = document.querySelector?.("#pause-game");
 const pauseMenu = document.querySelector?.("#pause-menu");
 // Results screen buttons: the same as C and L there.
 const resultsMenu = document.querySelector?.("#results-menu");
+// Title screen: play straight away on the simulated pulse, no camera needed (same as T).
+const sampleButton = document.querySelector?.("#start-sample");
+sampleButton?.addEventListener("click", () => {
+  sound.unlock();
+  if (state.mode === "title" && !state.menu) onKey("t");
+});
 document.querySelector?.("#save-card")?.addEventListener("click", () => downloadMemoryCard());
 document.querySelector?.("#save-report")?.addEventListener("click", () => downloadReport());
+const saveStatus = document.querySelector?.("#save-status");
+let saveStatusTimer = null;
+/** A small note beside the save buttons ("Memory card saved"), instead of text over the chart. */
+function showSaveStatus(message) {
+  state.saveNote = { message, until: performance.now() + 3000 };
+  if (!saveStatus) return;
+  saveStatus.textContent = message;
+  saveStatus.hidden = false;
+  clearTimeout(saveStatusTimer);
+  saveStatusTimer = setTimeout(() => {
+    saveStatus.hidden = true;
+  }, 3000);
+}
 const pauseReason = document.querySelector?.("#pause-reason");
 const moveHelp = document.querySelector?.("#move-help");
 const turnHelp = document.querySelector?.("#turn-help");
@@ -620,6 +639,14 @@ function canvasPoint(e) {
   if (!rect?.width) return null;
   return { x: (e.clientX - rect.left) * W / rect.width, y: (e.clientY - rect.top) * H / rect.height };
 }
+/** The results chart's event group under the mouse: on its label, or near one of its lines. */
+function chartMarkAt(point) {
+  const a = state.chartArea;
+  if (!point || !a || point.x < a.x || point.x > a.x + a.w || point.y < a.y || point.y > a.y + a.h) return null;
+  return (state.chartMarks ?? []).find((m) => (point.y <= m.bottom + 4 && point.x >= m.left - 4 && point.x <= m.right + 4) ||
+    m.events.some((ev) => Math.abs(ev.x - point.x) <= 5)) ?? null;
+}
+
 function tarotCardAt(point) {
   if (!point || state.mode !== "clear") return -1;
   return state.tarotOffer.findIndex((_, index) => {
@@ -632,6 +659,11 @@ function tarotCardAt(point) {
   });
 }
 canvas.addEventListener?.("mousemove", (e) => {
+  if (state.mode === "win") {
+    state.chartHover = chartMarkAt(canvasPoint(e));
+    if (canvas.style) canvas.style.cursor = state.chartHover ? "help" : "";
+    return;
+  }
   if (state.mode !== "clear") return;
   const index = tarotCardAt(canvasPoint(e));
   if (canvas.style) canvas.style.cursor = index >= 0 ? "pointer" : "";
@@ -818,6 +850,7 @@ function resumeRun() {
 function syncMenu() {
   if (startButton) startButton.hidden = state.mode !== "title";
   if (resultsMenu) resultsMenu.hidden = state.mode !== "win";
+  if (sampleButton) sampleButton.hidden = state.mode !== "title";
   if (titleMenu) titleMenu.hidden = state.mode !== "title";
   if (pauseButton) pauseButton.hidden = !PAUSABLE_MODES.includes(state.mode);
 }
@@ -833,6 +866,7 @@ function setMode(mode) {
   if (mode === "play" && state.mode !== "play") blinkGesture.pendingUs = null;
   state.mode = mode;
   state.modeTime = 0;
+  state.chartHover = null;
   if (state.controlsOpen) pauseMenu?.close();
   state.controlsOpen = false;
   if (state.menu) {
@@ -1004,7 +1038,7 @@ function downloadReport() {
   link.download = `heartbeat-run-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.json`;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-  fx.float("RUN REPORT SAVED", W / 2, 690, COLORS.calm);
+  showSaveStatus("Run report saved (JSON)");
 }
 
 function addEvent(label, detail) {
@@ -2685,10 +2719,17 @@ function drawHud(nowMs) {
   const pulsePercent = Math.round(pulseCost() * 100);
   const pulseLabel = state.pulseQueued ? "PULSE ON NEXT BEAT" : state.charge < pulseCost() ? `Pulse needs ${pulsePercent}%` : `F pulse (${pulsePercent}%)`;
   text(`${vanishLabel}  ·  ${pulseLabel}`, px + 16, py + 94, { size: 11, color: state.pulseQueued ? COLORS.core : "#c9bfa8", maxWidth: 282 });
-  drawPebbleCount(px + 16, py - 12);
-  drawBreathGauge(px + 16, py - 30);
+  // The keys for breath and pebbles, on their own dark strip so they read over any floor.
+  const hintRow = settings.largeText ? 26 : 22;
+  ctx.save();
+  ctx.fillStyle = settings.highContrast ? "rgba(5,9,8,0.92)" : "rgba(5,9,8,0.68)";
+  roundRect(px, py - 10 - hintRow * 2, 314, hintRow * 2 + 4, 6);
+  ctx.fill();
+  ctx.restore();
+  drawPebbleCount(px + 12, py - 14);
+  drawBreathGauge(px + 12, py - 14 - hintRow);
   if (state.tarot.length) {
-    text(state.tarot.map((card) => card.name).join(" · "), px + 298, py - 10, { size: 12, serif: true, align: "right", color: "#e9d5ff" });
+    text(state.tarot.map((card) => card.name).join(" · "), px + 298, py - 18 - hintRow * 2, { size: 12, serif: true, align: "right", color: "#e9d5ff" });
   }
 }
 
@@ -2703,7 +2744,7 @@ function drawBreathGauge(x, y) {
   ctx.restore();
   const label = breath.gasp > 0 ? "gasping · louder heartbeat" : breath.holding ? "holding breath · quieter heartbeat" :
     breath.air < 1 ? "catching breath" : "hold C to hold your breath";
-  text(label, x + w + 10, y, { size: 11, color: breath.gasp > 0 ? COLORS.alert : breath.holding ? "#9fd3ff" : "#c9bfa8" });
+  text(label, x + w + 10, y, { size: 14, color: breath.gasp > 0 ? COLORS.alert : breath.holding ? "#9fd3ff" : "#e4d8bd", maxWidth: 290 - w - 10 });
 }
 
 /** Three stone pips and the throw key, just above the nerves panel. */
@@ -2723,7 +2764,7 @@ function drawPebbleCount(x, y) {
   const throwHint = !blinkOn() ? "hold Q to aim · release to throw" : isSample() ? "hold Q to throw · B = blink twice" :
     live.blinksArriving() ? "hold Q to throw · or blink twice" : "hold Q to aim · release to throw";
   text(state.pebbles ? throwHint : "no pebbles left", x + PEBBLES_PER_LEVEL * 16 + 6, y,
-    { size: 11, color: state.pebbles ? "#c9bfa8" : "#7d7565" });
+    { size: 14, color: state.pebbles ? "#e4d8bd" : "#9a9080", maxWidth: 290 - PEBBLES_PER_LEVEL * 16 - 6 });
 }
 
 /** A gold sundial ring with the heart in it, pulsing on every real beat. */
@@ -2882,19 +2923,17 @@ function drawTitle() {
   const x = 110;
   const by = 454;
   const hasLivePulse = !live.serverMissing && !isSample() && live.phoneAlive();
-  const actionLabel = hasLivePulse ? "CALIBRATE & PLAY" : "PLAY";
+  const actionLabel = hasLivePulse ? "CALIBRATE & PLAY" : "PLAY · NO CAMERA NEEDED";
   if (startLabel && startLabel.textContent !== actionLabel) startLabel.textContent = actionLabel;
 
   text("HEARTBEAT", x - 4, 230, { size: 84, bold: true, serif: true, color: GOLD_LIGHT });
   text("STEALTH", x - 2, 312, { size: 84, bold: true, serif: true, color: "#e9cf94" });
   text("The guards can hear your heart.", x, 376, { size: 22, serif: true, color: "#efe4cc" });
 
-  if (hasLivePulse) {
-    keyLineLeft([{ key: "T" }, { text: "SAMPLE RUN" }], x, by + 87);
-    text("Keep your face and chest in view of the camera.", x, by + 115, { size: 13, color: "#d6dfd5" });
-  } else {
-    text("Sample pulse available without a camera.", x, by + 87, { size: 13, color: "#d6dfd5" });
-  }
+  // The button under PLAY (#start-sample) starts the simulated pulse at once; without a camera
+  // it is the main way in, so it is gold and PLAY says the same.
+  if (sampleButton) sampleButton.classList?.toggle("primary", !hasLivePulse);
+  if (hasLivePulse) text("Keep your face and chest in view of the camera.", x, 712, { size: 13, color: "#d6dfd5" });
 
   drawSignalBadge(x, 738);
   keyLineLeft([{ key: "N" }, { text: "MUTE" }, { text: "·" }, { key: "M" }, { text: "PREVIEW SAMPLE PULSE" }], x, 772);
@@ -3450,7 +3489,7 @@ function drawWin() {
     : state.run.startLevel ? "started from a chapter · best not recorded" : `best ever ${loadBest()}`;
   text(`${difficulty().label} · baseline ${tracker.calibratedBaseline ? Math.round(tracker.calibratedBaseline) : "--"} bpm at calibration, ${tracker.baseline ? Math.round(tracker.baseline) : "--"} at the end   ·   ${runNote}`, W / 2, 262, { size: 12, align: "center", color: COLORS.dim });
   panel(80, 278, W - 160, 400, 0.6);
-  drawRunChart(ctx, {
+  const chart = drawRunChart(ctx, {
     x: 100,
     y: 290,
     w: 720,
@@ -3461,12 +3500,41 @@ function drawWin() {
     endMs: state.runEndMs,
     events: chartEvents(),
   });
+  state.chartMarks = chart?.marks ?? [];
+  state.chartArea = { x: 100, y: 290, w: 720, h: 376 };
   drawGuardReport(836, 290, W - 80 - 836 - 12, 376);
   const pulseSource = isSample() ? "simulated sample pulse" : "live camera pulse";
   text(`Your run · ${pulseSource}, smoothed over time.`, W / 2, 706, { size: 13, align: "center", color: COLORS.dim });
   keyLine([{ key: "ENTER" }, { text: "PLAY AGAIN" }, { text: "   " }, { key: "L" }, { text: "SAVE RUN REPORT" },
     { text: "   " }, { key: "C" }, { text: "SAVE MEMORY CARD" }], W / 2, 744);
+  if (state.chartHover) drawChartTooltip(state.chartHover);
   ctx.restore();
+}
+
+const EVENT_NAMES = {
+  ALARM: "alarm", caught: "caught", escaped: "escaped", help: "a guard called for help", scare: "a hidden guard jumped out",
+  stun: "guard stunned", douse: "brazier doused", pebble: "pebble thrown",
+};
+
+/** What a grouped chart label stands for: each event and its time, under the label. */
+function drawChartTooltip(mark) {
+  const lines = mark.events.slice(0, 8).map((e) => {
+    const name = /^L\d$/.test(e.label) ? `chapter ${e.label.slice(1)} starts` : EVENT_NAMES[e.label] ?? e.label;
+    return `${((e.tMs - state.runStartMs) / 1000).toFixed(1)} s  ${name}`;
+  });
+  if (mark.events.length > 8) lines.push(`+${mark.events.length - 8} more`);
+  const w = 240;
+  const h = 14 + lines.length * 18;
+  const x = clamp(mark.x - w / 2, 104, 100 + 720 - w - 4);
+  const y = mark.bottom + 6;
+  ctx.save();
+  ctx.fillStyle = "rgba(5,9,8,0.94)";
+  ctx.strokeStyle = GOLD;
+  ctx.lineWidth = 1;
+  ctx.fillRect(x, y, w, h);
+  ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+  ctx.restore();
+  lines.forEach((line, i) => text(line, x + 10, y + 20 + i * 18, { size: 12, color: GOLD_LIGHT, maxWidth: w - 20 }));
 }
 
 /** Chart markers: guard hearings and practice warnings are in the guard report beside it, so a
@@ -3496,12 +3564,30 @@ function drawGuardReport(x, y, w, h) {
   entries.slice(0, rows).forEach((g, i) => {
     const ry = y + 76 + i * 56;
     const col = g.what === "heard you speak" ? COLORS.voice : g.what === "heard your heartbeat" ? COLORS.player : COLORS.guard;
-    const { when, who, numbers } = guardLineParts(g);
+    const { when, who, numbers, tag } = guardLineParts(g);
     text(when, x + 14, ry, { size: 11, color: COLORS.dim, maxWidth: w - 28 });
-    text(who, x + 14, ry + 16, { size: 13, bold: true, color: col, maxWidth: w - 28 });
+    // A word tag as well as the colour, so the kinds stay apart without telling red from yellow.
+    const tagW = drawTag(tag, x + 14, ry + 5, col);
+    text(who.replace(/^practice: /, ""), x + 14 + tagW + 6, ry + 16, { size: 13, bold: true, color: col, maxWidth: w - 34 - tagW });
     text(numbers, x + 14, ry + 32, { size: 11, color: "#d8cdb4", maxWidth: w - 28 });
   });
   if (entries.length > rows) text(`+${entries.length - rows} more in the run report (L)`, x + 14, y + h - 10, { size: 11, color: COLORS.dim });
+}
+
+/** A small outlined word tag (HEART, VOICE, SEEN…) at (x, y top). Returns its width. */
+function drawTag(label, x, y, color) {
+  ctx.save();
+  ctx.font = `bold ${px(10)}px ${SANS}`;
+  const w = Math.ceil(ctx.measureText(label).width) + 10;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1;
+  roundRect(x + 0.5, y + 0.5, w, px(10) + 5, 3);
+  ctx.stroke();
+  ctx.fillStyle = color;
+  ctx.textAlign = "left";
+  ctx.fillText(label, x + 5.5, y + px(10) + 1);
+  ctx.restore();
+  return w + 1;
 }
 
 /** C on the results screen (or the button): the run as one PNG picture, made here and downloaded. */
@@ -3544,7 +3630,7 @@ function downloadMemoryCard() {
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   }, "image/png");
-  fx.float("MEMORY CARD SAVED", W / 2, 690, COLORS.calm);
+  showSaveStatus("Memory card saved (PNG)");
   return true;
 }
 

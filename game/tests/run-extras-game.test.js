@@ -8,11 +8,15 @@ import { TALK_REACH } from "../public/src/talk.js";
 test("in the game: talking, the guard report, the camera check and the memory card", async () => {
   const gradient = { addColorStop() {} };
   const texts = [];
+  const fontLog = [];
   const context = new Proxy({
     createRadialGradient: () => gradient,
     createLinearGradient: () => gradient,
     measureText: (str) => ({ width: String(str).length * 7 }),
-    fillText: (str) => texts.push(String(str)),
+    fillText(str) {
+      texts.push(String(str));
+      fontLog.push([String(str), this.font]);
+    },
   }, { get: (target, key) => target[key] ?? (() => {}) });
   const blobs = [];
   const downloads = [];
@@ -25,6 +29,13 @@ test("in the game: talking, the guard report, the camera check and the memory ca
   });
   const canvas = makeCanvas();
   const resultsMenu = { hidden: true };
+  const saveStatus = { hidden: true, textContent: "" };
+  const classes = new Set();
+  const sampleButton = {
+    hidden: true,
+    classList: { toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)) },
+    addEventListener(type, fn) { buttons["#start-sample"] = fn; },
+  };
   const buttons = {};
   const browser = {};
   Object.assign(globalThis, {
@@ -33,6 +44,8 @@ test("in the game: talking, the guard report, the camera check and the memory ca
       getElementById: () => canvas,
       createElement: (tag) => (tag === "a" ? { click() { downloads.push(this.download); } } : makeCanvas()),
       querySelector: (selector) => (selector === "#results-menu" ? resultsMenu
+        : selector === "#save-status" ? saveStatus
+        : selector === "#start-sample" ? sampleButton
         : ["#save-card", "#save-report"].includes(selector)
           ? { addEventListener(type, fn) { buttons[selector] = fn; } } : undefined),
     },
@@ -45,9 +58,14 @@ test("in the game: talking, the guard report, the camera check and the memory ca
   await import("../public/src/game.js");
   const hb = browser.__hb;
 
-  // Calibration on the sample pulse: the camera check says it is simulated, never green.
-  hb.press("t");
+  // Title: with no camera, the "play on a simulated pulse" button shows, in gold, and starts the run.
+  hb.step(0.05);
+  assert.equal(sampleButton.hidden, false, "the no-camera button shows on the title screen");
+  assert.ok(classes.has("primary"), "with no camera it is the gold, main button");
+  buttons["#start-sample"]();
   hb.step(0.5);
+  assert.equal(hb.sample, true, "the button starts the simulated pulse");
+  assert.equal(sampleButton.hidden, true, "and hides once the run starts");
   assert.equal(hb.state.mode, "calibrate");
   const check = hb.cameraCheck();
   assert.deepEqual([check.face.state, check.chest.state, check.light.state], ["sample", "sample", "sample"]);
@@ -115,6 +133,16 @@ test("in the game: talking, the guard report, the camera check and the memory ca
   assert.equal(hb.state.pings.filter((w) => w.voice).length, 0, "no voice ring while paused");
   hb.press("h");
 
+  // The HUD's key hints are drawn at 14 px (17 px with large text), not 11.
+  fontLog.length = 0;
+  hb.step(0.05);
+  const hint = fontLog.find(([str]) => str === "hold C to hold your breath");
+  assert.ok(hint && /\b14px/.test(hint[1]), `breath hint font ${hint?.[1]}`);
+  hb.updateSettings({ largeText: true });
+  fontLog.length = 0;
+  hb.step(0.05);
+  assert.ok(/\b17px/.test(fontLog.find(([str]) => str === "hold C to hold your breath")?.[1]), "large text enlarges it");
+  hb.updateSettings({ largeText: false });
   // Caught: guard A turns to face the player close by in the open and the meter is full.
   g.x = p.x + Math.cos(angle) * 50;
   g.y = p.y + Math.sin(angle) * 50;
@@ -154,6 +182,9 @@ test("in the game: talking, the guard report, the camera check and the memory ca
   assert.ok(texts.includes("Simulated sample pulse, not a real player's heart."));
   hb.press("c");
   assert.deepEqual(blobs, ["image/png"], "C makes one PNG, only when asked");
+  assert.equal(saveStatus.hidden, false);
+  assert.equal(saveStatus.textContent, "Memory card saved (PNG)", "the note sits beside the buttons");
+  assert.ok(!texts.includes("MEMORY CARD SAVED"), "no text over the chart");
   assert.match(downloads.at(-1), /^heartbeat-card-.*\.png$/);
   buttons["#save-card"]();
   assert.equal(blobs.length, 2, "the button saves the card too");

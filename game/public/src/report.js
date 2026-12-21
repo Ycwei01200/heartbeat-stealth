@@ -124,7 +124,13 @@ export function guardLineParts(g) {
   else if (g.bpm != null) numbers.push(`${g.bpm} bpm${g.deltaBpm != null ? ` (${signed(g.deltaBpm)})` : ""}`);
   if (g.ringMetres != null) numbers.push(`ring ${g.ringMetres} m`);
   if (g.distanceMetres != null) numbers.push(`${g.distanceMetres} m away`);
-  return { when, who: g.practice ? `practice: ${who}` : who, numbers: numbers.join(" · ") };
+  return { when, who: g.practice ? `practice: ${who}` : who, numbers: numbers.join(" · "), tag: guardTag(g) };
+}
+
+/** A one-word kind label, so entries can be told apart without relying on colour. */
+export function guardTag(g) {
+  if (g.practice) return "PRACTICE";
+  return { "heard your heartbeat": "HEART", "heard you speak": "VOICE", "spotted you": "SEEN", "doors sealed": "DOORS" }[g.what] ?? "GUARD";
 }
 
 /**

@@ -31,7 +31,7 @@
       position: absolute;
       left: 8.59%;
       top: 53.79%;
-      width: max(23.44%, 140px);
+      width: max(31%, 200px);
       min-height: max(6.4%, 36px);
       padding: .25em .85em;
       display: flex;
@@ -77,6 +77,16 @@
     .results-menu button { display: flex; justify-content: space-between; align-items: center; gap: .8em; }
     .results-menu button { min-height: max(3.9%, 30px); padding: .35em .9em; border-radius: 6px; border: 1px solid #bd9f65; background: rgba(16, 27, 24, .88); color: #f6e3b2; }
     .results-menu .primary { background: #dcc18a; color: #2a1a0c; }
+    .save-status { margin: 0; padding: .3em .6em; border-radius: 6px; background: rgba(20, 60, 48, .92); border: 1px solid #5eead4; color: #c9fbef; font-weight: bold; text-align: center; }
+
+    /* Title screen: start on the simulated pulse with no camera (also T). Gold when no camera is sending. */
+    .start-sample {
+      position: absolute; left: 8.59%; top: 61.3%; width: max(31%, 200px); min-height: max(5%, 32px);
+      display: flex; align-items: center; justify-content: space-between; gap: .6em; padding: .3em .85em;
+      border-radius: 6px; border: 1px solid #bd9f65; background: rgba(16, 27, 24, .9); color: #f6e3b2;
+      font: bold clamp(10px, 1.3cqw, 17px) system-ui, sans-serif; text-align: left;
+    }
+    .start-sample.primary { background: #f6e3b2; color: #2a1a0c; border-color: #fff3d0; box-shadow: 0 0 18px rgba(246, 227, 178, .35); }
 
     /* Settings and chapter select. */
     dialog fieldset { border: 1px solid #bd9f6566; border-radius: 8px; margin: 0 0 .9rem; padding: .5rem .9rem .7rem; }
@@ -127,6 +137,7 @@
     <canvas id="post" width="1280" height="844" aria-hidden="true"></canvas>
     <canvas id="game" width="1280" height="844" tabindex="0" aria-label="Game view. Press Escape or H to pause during a mission.">Heartbeat Stealth requires canvas support.</canvas>
     <button class="start" id="start-game" type="button" aria-keyshortcuts="Enter" hidden><span id="start-label">PLAY</span><kbd aria-hidden="true">ENTER</kbd></button>
+    <button class="start-sample" id="start-sample" type="button" aria-keyshortcuts="T" hidden><span>No camera? Play now on a simulated pulse</span><kbd aria-hidden="true">T</kbd></button>
     <nav class="title-menu" id="title-menu" aria-label="Main menu" hidden>
       <button id="open-chapters" type="button" aria-haspopup="dialog">Chapters</button>
       <button id="open-manual" type="button" aria-haspopup="dialog">Manual</button>
@@ -135,6 +146,7 @@
     <nav class="results-menu" id="results-menu" aria-label="Save this run" hidden>
       <button class="primary" id="save-card" type="button" aria-keyshortcuts="C">Save memory card (PNG) <kbd aria-hidden="true">C</kbd></button>
       <button id="save-report" type="button" aria-keyshortcuts="L">Save run report (JSON) <kbd aria-hidden="true">L</kbd></button>
+      <p class="save-status" id="save-status" role="status" hidden></p>
     </nav>
     <button class="pause" id="pause-game" type="button" aria-haspopup="dialog" aria-keyshortcuts="Escape H" hidden>Pause <kbd aria-hidden="true">ESC</kbd></button>
   </main>

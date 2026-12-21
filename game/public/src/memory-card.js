@@ -106,8 +106,8 @@ export function drawMemoryCard(ctx, d) {
   const firsts = report.slice(0, 2);
   if (!firsts.length) label(ctx, "No guard heard or saw you.", px, 420, { size: 14, color: "#5eead4" });
   firsts.forEach((g, i) => {
-    const { when, who, numbers } = guardLineParts(g);
-    label(ctx, `${when} · ${who}`, px, 418 + i * 38, { size: 13, color: GOLD_LIGHT, maxWidth: 400 });
+    const { when, who, numbers, tag } = guardLineParts(g);
+    label(ctx, `${tag} · ${when} · ${who.replace(/^practice: /, "")}`, px, 418 + i * 38, { size: 13, color: GOLD_LIGHT, maxWidth: 400 });
     label(ctx, numbers, px, 434 + i * 38, { size: 12, color: DIM, maxWidth: 400 });
   });
 
