@@ -30,10 +30,9 @@ test("in the game: talking, the guard report, the camera check and the memory ca
   const canvas = makeCanvas();
   const resultsMenu = { hidden: true };
   const saveStatus = { hidden: true, textContent: "" };
-  const classes = new Set();
+  const startNote = { hidden: true };
   const sampleButton = {
     hidden: true,
-    classList: { toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)) },
     addEventListener(type, fn) { buttons["#start-sample"] = fn; },
   };
   const buttons = {};
@@ -46,6 +45,7 @@ test("in the game: talking, the guard report, the camera check and the memory ca
       querySelector: (selector) => (selector === "#results-menu" ? resultsMenu
         : selector === "#save-status" ? saveStatus
         : selector === "#start-sample" ? sampleButton
+        : selector === "#start-note" ? startNote
         : ["#save-card", "#save-report"].includes(selector)
           ? { addEventListener(type, fn) { buttons[selector] = fn; } } : undefined),
     },
@@ -58,14 +58,14 @@ test("in the game: talking, the guard report, the camera check and the memory ca
   await import("../public/src/game.js");
   const hb = browser.__hb;
 
-  // Title: with no camera, the "play on a simulated pulse" button shows, in gold, and starts the run.
+  // Title with no camera: PLAY itself says "no camera needed" and starts the simulated pulse;
+  // the separate simulated-pulse button is only shown while a camera is sending.
   hb.step(0.05);
-  assert.equal(sampleButton.hidden, false, "the no-camera button shows on the title screen");
-  assert.ok(classes.has("primary"), "with no camera it is the gold, main button");
+  assert.equal(startNote.hidden, false, "PLAY says no camera is needed");
+  assert.equal(sampleButton.hidden, true, "no second button when PLAY already does it");
   buttons["#start-sample"]();
   hb.step(0.5);
-  assert.equal(hb.sample, true, "the button starts the simulated pulse");
-  assert.equal(sampleButton.hidden, true, "and hides once the run starts");
+  assert.equal(hb.sample, true, "the simulated-pulse button (or T) starts the sample run");
   assert.equal(hb.state.mode, "calibrate");
   const check = hb.cameraCheck();
   assert.deepEqual([check.face.state, check.chest.state, check.light.state], ["sample", "sample", "sample"]);

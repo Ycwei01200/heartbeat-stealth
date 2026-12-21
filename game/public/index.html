@@ -31,7 +31,7 @@
       position: absolute;
       left: 8.59%;
       top: 53.79%;
-      width: max(31%, 200px);
+      width: max(27%, 170px);
       min-height: max(6.4%, 36px);
       padding: .25em .85em;
       display: flex;
@@ -81,12 +81,13 @@
 
     /* Title screen: start on the simulated pulse with no camera (also T). Gold when no camera is sending. */
     .start-sample {
-      position: absolute; left: 8.59%; top: 61.3%; width: max(31%, 200px); min-height: max(5%, 32px);
+      position: absolute; left: 8.59%; top: 62.5%; width: max(27%, 170px); min-height: max(4.4%, 30px);
       display: flex; align-items: center; justify-content: space-between; gap: .6em; padding: .3em .85em;
       border-radius: 6px; border: 1px solid #bd9f65; background: rgba(16, 27, 24, .9); color: #f6e3b2;
       font: bold clamp(10px, 1.3cqw, 17px) system-ui, sans-serif; text-align: left;
     }
-    .start-sample.primary { background: #f6e3b2; color: #2a1a0c; border-color: #fff3d0; box-shadow: 0 0 18px rgba(246, 227, 178, .35); }
+    .start-text { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.15; }
+    .start-text small { font: bold clamp(9px, 1.05cqw, 14px) system-ui, sans-serif; color: #4a2f12; margin-top: .2em; }
 
     /* Settings and chapter select. */
     dialog fieldset { border: 1px solid #bd9f6566; border-radius: 8px; margin: 0 0 .9rem; padding: .5rem .9rem .7rem; }
@@ -136,8 +137,8 @@
   <main class="stage" aria-label="Heartbeat Stealth">
     <canvas id="post" width="1280" height="844" aria-hidden="true"></canvas>
     <canvas id="game" width="1280" height="844" tabindex="0" aria-label="Game view. Press Escape or H to pause during a mission.">Heartbeat Stealth requires canvas support.</canvas>
-    <button class="start" id="start-game" type="button" aria-keyshortcuts="Enter" hidden><span id="start-label">PLAY</span><kbd aria-hidden="true">ENTER</kbd></button>
-    <button class="start-sample" id="start-sample" type="button" aria-keyshortcuts="T" hidden><span>No camera? Play now on a simulated pulse</span><kbd aria-hidden="true">T</kbd></button>
+    <button class="start" id="start-game" type="button" aria-keyshortcuts="Enter" hidden><span class="start-text"><span id="start-label">PLAY</span><small id="start-note">No camera needed · simulated pulse</small></span><kbd aria-hidden="true">ENTER</kbd></button>
+    <button class="start-sample" id="start-sample" type="button" aria-keyshortcuts="T" hidden><span>Or play on a simulated pulse</span><kbd aria-hidden="true">T</kbd></button>
     <nav class="title-menu" id="title-menu" aria-label="Main menu" hidden>
       <button id="open-chapters" type="button" aria-haspopup="dialog">Chapters</button>
       <button id="open-manual" type="button" aria-haspopup="dialog">Manual</button>

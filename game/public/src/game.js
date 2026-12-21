@@ -297,6 +297,7 @@ const state = {
 
 const startButton = document.querySelector?.("#start-game");
 const startLabel = document.querySelector?.("#start-label");
+const startNote = document.querySelector?.("#start-note");
 const pauseButton = document.querySelector?.("#pause-game");
 const pauseMenu = document.querySelector?.("#pause-menu");
 // Results screen buttons: the same as C and L there.
@@ -850,7 +851,7 @@ function resumeRun() {
 function syncMenu() {
   if (startButton) startButton.hidden = state.mode !== "title";
   if (resultsMenu) resultsMenu.hidden = state.mode !== "win";
-  if (sampleButton) sampleButton.hidden = state.mode !== "title";
+  if (sampleButton && state.mode !== "title") sampleButton.hidden = true;
   if (titleMenu) titleMenu.hidden = state.mode !== "title";
   if (pauseButton) pauseButton.hidden = !PAUSABLE_MODES.includes(state.mode);
 }
@@ -2923,16 +2924,17 @@ function drawTitle() {
   const x = 110;
   const by = 454;
   const hasLivePulse = !live.serverMissing && !isSample() && live.phoneAlive();
-  const actionLabel = hasLivePulse ? "CALIBRATE & PLAY" : "PLAY · NO CAMERA NEEDED";
+  const actionLabel = hasLivePulse ? "CALIBRATE & PLAY" : "PLAY";
   if (startLabel && startLabel.textContent !== actionLabel) startLabel.textContent = actionLabel;
+  // Without a camera, PLAY itself starts the simulated pulse, and says so on the button.
+  if (startNote) startNote.hidden = hasLivePulse;
 
   text("HEARTBEAT", x - 4, 230, { size: 84, bold: true, serif: true, color: GOLD_LIGHT });
   text("STEALTH", x - 2, 312, { size: 84, bold: true, serif: true, color: "#e9cf94" });
   text("The guards can hear your heart.", x, 376, { size: 22, serif: true, color: "#efe4cc" });
 
-  // The button under PLAY (#start-sample) starts the simulated pulse at once; without a camera
-  // it is the main way in, so it is gold and PLAY says the same.
-  if (sampleButton) sampleButton.classList?.toggle("primary", !hasLivePulse);
+  // With a camera sending, a second button under PLAY offers the simulated pulse instead.
+  if (sampleButton) sampleButton.hidden = !hasLivePulse || state.mode !== "title";
   if (hasLivePulse) text("Keep your face and chest in view of the camera.", x, 712, { size: 13, color: "#d6dfd5" });
 
   drawSignalBadge(x, 738);
