@@ -149,6 +149,11 @@ function parseSignal(text) {
   if (m.type === "talk") {
     return { type: "talk", t: num(m.t, 0, Number.MAX_SAFE_INTEGER) ? m.t : 0, source, ...sentAt };
   }
+  // How fast the head is moving (face widths per second) and how many landmark frames a second
+  // arrive, from the laptop camera's face landmarks. Used by body controls (still head = vanish).
+  if (m.type === "head" && num(m.motion, 0, 100)) {
+    return { type: "head", motion: m.motion, fps: num(m.fps, 0, 240) ? m.fps : null, t: num(m.t, 0, Number.MAX_SAFE_INTEGER) ? m.t : 0, source, ...sentAt };
+  }
   if (m.type === "status") {
     return { type: "status", status: String(m.status || "").slice(0, 40), hint: String(m.hint || "").slice(0, 120), source };
   }

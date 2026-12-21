@@ -34,6 +34,7 @@ import { buildReport, guardLineParts, reportSentences } from "./report.js";
 import { BlinkGesture, blinkOptions } from "./blink.js";
 import { TalkGesture, talkOptions, TALK_REACH } from "./talk.js";
 import { fitCheck } from "./fit-check.js";
+import { HeadStillness } from "./head.js";
 import { EXAMPLE_RECORDING, ReplaySignal, replayReadings } from "./replay.js";
 import { CARD_H, CARD_W, drawMemoryCard, guardSummaryText } from "./memory-card.js";
 import { aimPoint, throwTarget, FLIGHT_SECONDS, guardsInEarshot, launchPebble, NOISE_RADIUS, PEBBLES_PER_LEVEL, pebblePosition } from "./distraction.js";
@@ -235,6 +236,24 @@ function talkOn() {
 }
 live.onTalk((m) => onTalkSignal(m, live));
 
+// Body controls: a still head vanishes you (head.js). Only the signal in use counts.
+const headStill = new HeadStillness();
+function onHeadSignal(m, from) {
+  // Sample runs and replays stamp the message with their own clock; live ones arrive now.
+  if (from === signal) headStill.push(Number(m.motion), Number.isFinite(m.atMs) ? m.atMs : performance.now(), m.fps);
+}
+live.onHead?.((m) => onHeadSignal(m, live));
+
+/**
+ * Whether the head vanishes you. Settings: "body" always (SPACE still works), "keyboard" never,
+ * "auto" only while a live camera is sending head movement (so the web demo starts on keys).
+ */
+function bodyControls(nowMs = performance.now()) {
+  if (settings.controls === "body") return true;
+  if (settings.controls === "keyboard") return false;
+  return signal === live && headStill.arriving(nowMs);
+}
+
 // A recorded session played back in the browser (no server, no camera): see replay.js.
 let replaySignal = null;
 
@@ -274,7 +293,7 @@ const state = {
     camDist: CHASE_DISTANCE, camZoom: CHASE_DISTANCE, camRest: CHASE_DISTANCE,
     camPitch: DEFAULT_PITCH, camPitchTarget: DEFAULT_PITCH, camLead: 0,
   },
-  perspective: "third",
+  perspective: "third", // follows settings.view
   controlsOpen: false,
   checkpoint: null,
   hasCore: false,
@@ -396,6 +415,12 @@ function throwAngle() {
   return state.perspective === "third" ? p.heading : p.facingAngle;
 }
 
+/** Where a click would throw: shown while the mouse is captured for aiming (or Q is held). */
+function aimShown() {
+  return keys.has("q") || (state.perspective === "third" && document.pointerLockElement === canvas) ||
+    (state.perspective !== "third" && state.mouseOverView);
+}
+
 function throwPebble() {
   if (state.pebbles <= 0) {
     fx.float("NO PEBBLES LEFT", W / 2, H - 160, "#c9bfa8");
@@ -489,6 +514,12 @@ startButton?.addEventListener("click", () => {
 });
 pauseButton?.addEventListener("click", () => pauseRun());
 document.querySelector?.("#resume-game")?.addEventListener("click", resumeRun);
+const skipTraining = document.querySelector?.("#skip-training");
+skipTraining?.addEventListener("click", () => {
+  tutorial.skip();
+  skipTraining.hidden = true;
+  resumeRun();
+});
 document.querySelector?.("#quit-game")?.addEventListener("click", () => {
   if (!state.controlsOpen) return;
   state.alarmIn = 0;
@@ -570,6 +601,10 @@ function applySettings() {
   body?.classList?.toggle("large-text", settings.largeText);
   body?.classList?.toggle("high-contrast", settings.highContrast);
   if (sound.muted !== settings.muted) sound.toggleMute();
+  if (state.perspective !== settings.view) {
+    state.perspective = settings.view;
+    if (state.perspective !== "third") releasePointer();
+  }
 }
 
 const settingsForm = document.querySelector?.("#settings-form");
@@ -578,6 +613,8 @@ function syncSettingsForm() {
   const f = settingsForm.elements;
   if (f.difficulty) f.difficulty.value = settings.difficulty;
   if (f.motion) f.motion.value = settings.motion;
+  if (f.view) f.view.value = settings.view;
+  if (f.controls) f.controls.value = settings.controls;
   for (const name of ["largeText", "highContrast", "blink", "talk", "muted"]) if (f[name]) f[name].checked = settings[name];
   if (f.cinematic) {
     f.cinematic.checked = Boolean(cinematic && post);
@@ -595,6 +632,8 @@ settingsForm?.addEventListener("change", () => {
   updateSettings({
     difficulty: f.difficulty?.value,
     motion: f.motion?.value,
+    view: f.view?.value,
+    controls: f.controls?.value,
     largeText: f.largeText?.checked,
     highContrast: f.highContrast?.checked,
     blink: f.blink?.checked,
@@ -695,7 +734,11 @@ function tarotCardAt(point) {
     return faceUp && Math.abs(point.x - x) <= half && point.y >= top && point.y <= top + (focused ? 490 : 445);
   });
 }
+canvas.addEventListener?.("mouseleave", () => {
+  state.mouseOverView = false;
+});
 canvas.addEventListener?.("mousemove", (e) => {
+  state.mouseOverView = true;
   if (state.mode === "win") {
     state.chartHover = chartMarkAt(canvasPoint(e));
     if (canvas.style) canvas.style.cursor = state.chartHover ? "help" : "";
@@ -718,7 +761,14 @@ canvas.addEventListener?.("click", (e) => {
     }
     return;
   }
-  if (state.mode === "play" && state.perspective === "third" && !state.controlsOpen) {
+  // Click to throw a pebble where you look. The first click in the chase view only captures the
+  // mouse for looking around; after that each click throws. In the overhead view a click throws
+  // the way Iona faces.
+  if (state.mode === "play" && !state.controlsOpen) {
+    if (state.perspective !== "third" || document.pointerLockElement === canvas) {
+      if (throwPebble()) state.clickThrows = (state.clickThrows || 0) + 1;
+      return;
+    }
     clearMouseTurn();
     canvas.requestPointerLock?.()?.catch(clearMouseTurn);
   }
@@ -754,22 +804,14 @@ document.addEventListener?.("pointerlockchange", () => {
 });
 
 function onKey(k) {
-  if (k === "n") {
-    sound.toggleMute();
-    updateSettings({ muted: sound.muted });
-  }
-  if (k === "g") toggleCinematic();
+  // Mute, view, cinematic effects and skipping the training live in Settings and the pause menu
+  // now, so a mission only needs W A S D, the mouse and SHIFT (F and C now and then).
   if (state.controlsOpen) {
     if (k === "h" || k === "escape") resumeRun();
     return;
   }
   if ((k === "h" || k === "escape") && PAUSABLE_MODES.includes(state.mode)) {
     pauseRun();
-    return;
-  }
-  if (k === "v" && ["play", "intro"].includes(state.mode)) {
-    state.perspective = state.perspective === "third" ? "overhead" : "third";
-    if (state.perspective !== "third") releasePointer();
     return;
   }
   if (state.mode === "title") {
@@ -807,8 +849,6 @@ function onKey(k) {
         nextLevel();
       }
     }
-  } else if (state.mode === "play" && k === "k" && tutorial.active) {
-    tutorial.skip();
   } else if (state.mode === "play" && k === "b" && isSample()) {
     mock.doubleBlink(performance.now());
   } else if (state.mode === "play" && k === "x" && isSample()) {
@@ -828,9 +868,10 @@ function onKey(k) {
 /** Switch between the phone's live pulse and the simulated sample pulse. */
 function useSample(on) {
   if (on && !mock) {
-    mock = new MockSignal(tracker);
+    mock = new MockSignal(tracker, { keys }); // the game's own key state: P, B, X and E reach it
     mock.onBlink((m) => onBlinkSignal(m, mock));
     mock.onTalk((m) => onTalkSignal(m, mock));
+    mock.onHead((m) => onHeadSignal(m, mock));
   }
   const next = on ? mock : live;
   if (next === signal) return;
@@ -884,6 +925,7 @@ function useReplay(text) {
   replaySignal = new ReplaySignal(tracker, data);
   replaySignal.onBlink((m) => onBlinkSignal(m, replaySignal));
   replaySignal.onTalk((m) => onTalkSignal(m, replaySignal));
+  replaySignal.onHead((m) => onHeadSignal(m, replaySignal));
   signal = replaySignal;
   live.active = false;
   tracker.reset();
@@ -922,8 +964,13 @@ function pauseRun(reason = "The mission and its timers are paused.") {
   sound.setTension();
   if (pauseReason) pauseReason.textContent = reason;
   if (moveHelp) moveHelp.textContent = state.perspective === "third" ? "Move relative to the camera" : "Move Iona";
-  if (turnHelp) turnHelp.textContent = state.perspective === "third" ? "Turn the camera, or click the view to use the mouse" : "Move Iona left or right";
+  if (turnHelp) turnHelp.textContent = state.perspective === "third" ? "Click the view, then move the mouse to look around (or ← →)" : "Move Iona left or right";
   if (sampleHelp) sampleHelp.hidden = !isSample();
+  if (skipTraining) skipTraining.hidden = !tutorial.active;
+  const vanishHelp = document.querySelector?.("#vanish-help");
+  if (vanishHelp) vanishHelp.textContent = bodyControls()
+    ? "Keep your head still for a second to vanish (or hold SPACE); turn your head or run out of SHADOW to reappear"
+    : "Hold to vanish while calm enough and charged";
   pauseMenu?.showModal();
 }
 
@@ -953,7 +1000,10 @@ function setMode(mode) {
   }
   if (mode !== "play") mock?.setTension(0);
   // Blinks made before play (calibration, the intro card) never pair with one made during it.
-  if (mode === "play" && state.mode !== "play") blinkGesture.pendingUs = null;
+  if (mode === "play" && state.mode !== "play") {
+    blinkGesture.pendingUs = null;
+    headStill.reset(); // a still head from calibration or the intro card does not count
+  }
   state.mode = mode;
   state.modeTime = 0;
   state.chartHover = null;
@@ -977,11 +1027,15 @@ function setMode(mode) {
   if (mode === "calibrate") {
     tracker.baseline = null;
     tracker.beginCalibration();
+    headStill.beginCalibration();
   }
 }
 
 function finishCalibration() {
   tracker.endCalibration();
+  // The sample run's pretend head fidgets on purpose, so it keeps the default still line.
+  if (isSample()) headStill.calibrating = null;
+  else headStill.endCalibration();
   state.runStartMs = performance.now();
   state.events = [];
   state.levelStats = [];
@@ -993,7 +1047,8 @@ function finishCalibration() {
   // starts clean, with no tarot cards, so its numbers are the chapter's own.
   state.run = { difficulty: settings.difficulty, practice: state.practice, startLevel: state.startLevel };
   tracker.history = tracker.history.filter((h) => h.tMs >= state.runStartMs - 1000);
-  telemetry("calibrated", { baseline: tracker.calibratedBaseline, difficulty: settings.difficulty, practice: state.practice, startLevel: state.startLevel + 1 });
+  telemetry("calibrated", { baseline: tracker.calibratedBaseline, difficulty: settings.difficulty, practice: state.practice, startLevel: state.startLevel + 1,
+    headStill: headStill.calibrated ? headStill.still : null, headFps: headStill.fps, controls: settings.controls });
   loadLevel(state.startLevel);
 }
 
@@ -1379,9 +1434,16 @@ function update(dt, nowMs) {
 
   // --- calm charge and vanishing.
   state.shaky = stress >= SHAKY || signalLost;
-  const wantVanish = keys.has(" ");
+  // A head vanish needs a little SHADOW to start, so a still head on an empty bar does not
+  // flicker in and out as it refills.
+  const headVanish = bodyControls(nowMs) && headStill.update(nowMs, state.invisible) && (state.invisible || state.charge > 0.15);
+  const wantVanish = keys.has(" ") || headVanish;
   const wasInvisible = state.invisible;
   state.invisible = wantVanish && !state.pulseQueued && state.charge > 0.02 && !state.shaky;
+  if (state.invisible !== wasInvisible) {
+    telemetry("vanish", { state: state.invisible ? "on" : "off", method: keys.has(" ") ? "key" : headVanish ? "head" : "none",
+      headMotion: headStill.samples.at(-1)?.motion ?? null, headStill: headStill.still, headFps: headStill.fps, charge: state.charge });
+  }
   if (state.invisible) cur.invisibleTime += dt;
   if (state.invisible) state.charge = Math.max(0, state.charge - dt * 0.28 * (hasTarot("star") ? 0.7 : 1));
   else if (stress < CALM && !signalLost) {
@@ -2251,7 +2313,7 @@ function drawPebbleFloor(project) {
     const k = n.age / 1.2;
     ring(n.x, n.y, NOISE_RADIUS * easeOut(Math.min(1, k * 1.4)), GOLD_LIGHT, 0.7 * (1 - k), 2.5);
   }
-  if (state.mode === "play" && keys.has("q") && state.pebbles > 0) {
+  if (state.mode === "play" && aimShown() && state.pebbles > 0) {
     const p = state.player;
     const to = throwTarget(level, p, throwAngle());
     if (to.reach < 24 && !to.brazier) return; // facing a wall: nothing to aim at
@@ -2262,16 +2324,17 @@ function drawPebbleFloor(project) {
       if (tag) text("DOUSE THE FIRE", tag.x, tag.y + 24, { size: 12, bold: true, align: "center", color: "#9fd3ff" });
     }
     ring(to.x, to.y, NOISE_RADIUS, GOLD, 0.22 * pulse, 1.5);
-    // Dotted arc from her hand to the landing spot.
+    // Dotted arc from her hand to the landing spot (fewer dots unless Q, the backup, is held).
     ctx.save();
     ctx.fillStyle = GOLD_LIGHT;
     const preview = launchPebble(p, to);
-    for (let i = 2; i <= 14; i++) {
-      preview.age = (i / 14) * FLIGHT_SECONDS;
+    const dots = keys.has("q") ? 14 : 7;
+    for (let i = 2; i <= dots; i++) {
+      preview.age = (i / dots) * FLIGHT_SECONDS;
       const at = pebblePosition(preview);
       const pt = project(at.x, at.y);
       if (!pt) continue;
-      ctx.globalAlpha = 0.35 + 0.5 * (i / 14);
+      ctx.globalAlpha = (keys.has("q") ? 0.35 : 0.2) + 0.5 * (i / dots);
       ctx.beginPath();
       ctx.arc(pt.x, pt.y - at.z * pt.scale, Math.min(5, Math.max(1.5, 0.9 * pt.scale)), 0, Math.PI * 2);
       ctx.fill();
@@ -2308,7 +2371,7 @@ function drawPebblesOverhead() {
     ctx.stroke();
   }
   ctx.globalAlpha = 1;
-  if (state.mode === "play" && keys.has("q") && state.pebbles > 0) {
+  if (state.mode === "play" && aimShown() && state.pebbles > 0) {
     const to = throwTarget(level, state.player, throwAngle());
     ctx.strokeStyle = to.brazier ? "#9fd3ff" : GOLD_LIGHT;
     ctx.setLineDash([4, 5]);
@@ -2830,22 +2893,64 @@ function drawHud(nowMs) {
   }
   text(`${Math.round(state.charge * 100)}%`, px + 298, py + 60, { size: 12, bold: true, align: "right", color: COLORS.calm });
   meter(px + 16, py + 67, 282, 8, state.charge, state.shaky ? "#64748b" : COLORS.calm);
-  const vanishLabel = state.invisible ? "VANISHED" : stale > 8 ? "Vanish needs pulse" : state.shaky ? "Breathe to vanish" : state.charge <= 0.02 ? "Recharge to vanish" : "SPACE vanish";
+  const vanishLabel = state.invisible ? "VANISHED" : stale > 8 ? "Vanish needs pulse" : state.shaky ? "Breathe to vanish" : state.charge <= 0.02 ? "Recharge to vanish" : "Vanish ready";
   const pulsePercent = Math.round(pulseCost() * 100);
-  const pulseLabel = state.pulseQueued ? "PULSE ON NEXT BEAT" : state.charge < pulseCost() ? `Pulse needs ${pulsePercent}%` : `F pulse (${pulsePercent}%)`;
+  const pulseLabel = state.pulseQueued ? "PULSE ON NEXT BEAT" : state.charge < pulseCost() ? `Pulse needs ${pulsePercent}%` : `Pulse ready (${pulsePercent}%)`;
   text(`${vanishLabel}  ·  ${pulseLabel}`, px + 16, py + 94, { size: 11, color: state.pulseQueued ? COLORS.core : "#c9bfa8", maxWidth: 282 });
-  // The keys for breath and pebbles, on their own dark strip so they read over any floor.
+  // Above the panel: pebbles left, the breath gauge while it is in use, and one hint, only when
+  // the moment calls for it (a brazier in reach, a patrol close by), instead of a list of keys.
   const hintRow = settings.largeText ? 26 : 22;
+  const hint = contextHint(nowMs);
+  const breathShown = breath.holding || breath.gasp > 0 || breath.air < 1;
+  const rows = 1 + (breathShown ? 1 : 0) + (hint ? 1 : 0);
   ctx.save();
   ctx.fillStyle = settings.highContrast ? "rgba(5,9,8,0.92)" : "rgba(5,9,8,0.68)";
-  roundRect(px, py - 10 - hintRow * 2, 314, hintRow * 2 + 4, 6);
+  roundRect(px, py - 10 - hintRow * rows, 314, hintRow * rows + 4, 6);
   ctx.fill();
   ctx.restore();
   drawPebbleCount(px + 12, py - 14);
-  drawBreathGauge(px + 12, py - 14 - hintRow);
+  if (breathShown) drawBreathGauge(px + 12, py - 14 - hintRow);
+  if (hint) text(hint.text, px + 12, py - 14 - hintRow * (rows - 1), { size: 14, bold: true, color: hint.color ?? GOLD_LIGHT, maxWidth: 290 });
+  state.hudHint = hint?.text ?? null;
   if (state.tarot.length) {
-    text(state.tarot.map((card) => card.name).join(" · "), px + 298, py - 18 - hintRow * 2, { size: 12, serif: true, align: "right", color: "#e9d5ff" });
+    text(state.tarot.map((card) => card.name).join(" · "), px + 298, py - 18 - hintRow * rows, { size: 12, serif: true, align: "right", color: "#e9d5ff" });
   }
+}
+
+/**
+ * The one hint worth showing right now, or null. Danger first: vanishing when a watcher is
+ * noticing you, a stun when a searching guard is close, sneaking or holding your breath near a
+ * patrol, and a pebble when a lit brazier is in reach. Nothing when the coast is clear.
+ */
+function contextHint(nowMs = performance.now()) {
+  if (state.mode !== "play" || tutorial.active) return null;
+  const p = state.player;
+  const stress = gameStress(nowMs);
+  const guards = state.guards.filter((g) => !(g instanceof Camera) && !g.dormant && !(g.stunned > 0));
+  const dist = (g) => Math.hypot(g.x - p.x, g.y - p.y);
+  const near = guards.filter((g) => dist(g) < 230);
+  const canVanish = !state.invisible && state.charge > 0.02 && stress < SHAKY && tracker.staleness(nowMs) <= 8;
+  if (canVanish && bodyControls(nowMs)) {
+    const hold = headStill.holdProgress(nowMs);
+    if (hold > 0.3) return { text: `Keep still… ${Math.round(hold * 100)}%`, color: COLORS.calm };
+  }
+  if (canVanish && state.detection > 0.2) {
+    return { text: bodyControls() ? "Keep your head still to vanish" : "Hold SPACE to vanish", color: COLORS.calm };
+  }
+  if (!state.invisible && !state.pulseQueued && state.charge >= pulseCost() &&
+    near.some((g) => g.state === "investigate" && dist(g) < 110 && level.lineOfSight(p.x, p.y, g.x, g.y))) {
+    return { text: "Tap F: your next beat stuns him", color: COLORS.core };
+  }
+  if (near.length && !state.invisible) {
+    if (p.moving && !keys.has("shift")) return { text: "Hold SHIFT to sneak past", color: GOLD_LIGHT };
+    if (!breath.holding && breath.air >= 1 && breath.gasp <= 0) return { text: "Hold C to hold your breath", color: "#9fd3ff" };
+  }
+  if (state.pebbles > 0) {
+    const lit = level.braziers.filter((b) => !(b.out > 0));
+    const target = lit.find((b) => Math.hypot(b.x - p.x, b.y - p.y) < 260 && level.lineOfSight(p.x, p.y, b.x, b.y));
+    if (target) return { text: state.perspective === "third" ? "Click to throw a pebble at the brazier" : "Click to throw: aim with your facing", color: "#9fd3ff" };
+  }
+  return null;
 }
 
 /** Lungs: a thin bar that drains while you hold your breath and shows the gasp after. */
@@ -2857,8 +2962,7 @@ function drawBreathGauge(x, y) {
   ctx.fillStyle = breath.gasp > 0 ? COLORS.alert : breath.holding ? "#9fd3ff" : "rgba(159,211,255,0.7)";
   ctx.fillRect(x, y - 7, w * (breath.gasp > 0 ? 1 : breath.air), 6);
   ctx.restore();
-  const label = breath.gasp > 0 ? "gasping · louder heartbeat" : breath.holding ? "holding breath · quieter heartbeat" :
-    breath.air < 1 ? "catching breath" : "hold C to hold your breath";
+  const label = breath.gasp > 0 ? "gasping · louder heartbeat" : breath.holding ? "holding breath · quieter heartbeat" : "catching breath";
   text(label, x + w + 10, y, { size: 14, color: breath.gasp > 0 ? COLORS.alert : breath.holding ? "#9fd3ff" : "#e4d8bd", maxWidth: 290 - w - 10 });
 }
 
@@ -2875,10 +2979,7 @@ function drawPebbleCount(x, y) {
     ctx.stroke();
   }
   ctx.restore();
-  // Same length as the plain hint, so it fits above the nerves panel.
-  const throwHint = !blinkOn() ? "hold Q to aim · release to throw" : isSample() ? "hold Q to throw · B = blink twice" :
-    live.blinksArriving() ? "hold Q to throw · or blink twice" : "hold Q to aim · release to throw";
-  text(state.pebbles ? throwHint : "no pebbles left", x + PEBBLES_PER_LEVEL * 16 + 6, y,
+  text(state.pebbles ? `${state.pebbles} pebble${state.pebbles === 1 ? "" : "s"}` : "no pebbles left", x + PEBBLES_PER_LEVEL * 16 + 6, y,
     { size: 14, color: state.pebbles ? "#e4d8bd" : "#9a9080", maxWidth: 290 - PEBBLES_PER_LEVEL * 16 - 6 });
 }
 
@@ -3005,9 +3106,9 @@ function drawTutorial() {
     keyCap(key, kx, y + 7);
     kx -= 6;
   }
-  text(step.detail, x + 18, y + 47, { size: 13, color: "#e7dcc4", maxWidth: w - 36 });
-  meter(x + 18, y + 58, w - 120, 5, tutorial.fraction, COLORS.calm);
-  text("K skip", x + w - 18, y + 65, { size: 11, bold: true, align: "right", color: "#b4bfaa" });
+  const detail = step.id === "vanish" && bodyControls() ? "Keep your head still for a second to vanish (SPACE works too). It drains SHADOW and fails if you panic." : step.detail;
+  text(detail, x + 18, y + 47, { size: 13, color: "#e7dcc4", maxWidth: w - 36 });
+  meter(x + 18, y + 58, w - 36, 5, tutorial.fraction, COLORS.calm);
 }
 
 /** Reminder for sample runs: the one key that shows off the whole mechanic. */
@@ -3052,7 +3153,6 @@ function drawTitle() {
   if (hasLivePulse) text("Keep your face and chest in view of the camera.", x, 712, { size: 13, color: "#d6dfd5" });
 
   drawSignalBadge(x, 738);
-  keyLineLeft([{ key: "N" }, { text: "MUTE" }, { text: "·" }, { key: "M" }, { text: "PREVIEW SAMPLE PULSE" }], x, 772);
   text("Entertainment and wellness only. Not a medical device. Camera video never leaves the SDK.", W - 40, H - 22,
     { size: 11, align: "right", color: "#8a978d" });
 }
@@ -3216,7 +3316,7 @@ function drawIntro() {
     ctx.restore();
   });
   text(`Tip: ${level.tip}`, lx, 548, { size: 14, color: COLORS.calm, maxWidth: 520 });
-  keyLineLeft([{ key: "ENTER" }, { text: "BEGIN" }, { text: "·" }, { key: "H" }, { text: "CONTROLS" }], lx, 600);
+  keyLineLeft([{ key: "ENTER" }, { text: "BEGIN" }], lx, 600);
 
   // right: framed map preview with the route markers
   const mw = 470;
@@ -3782,6 +3882,13 @@ window.__hb = {
     return objectiveStep();
   },
   tutorial,
+  headStill,
+  get bodyControls() {
+    return bodyControls();
+  },
+  get hint() {
+    return contextHint();
+  },
   report: runReport,
   press: onKey,
   release: onKeyUp,

@@ -140,6 +140,7 @@ export class LiveSignal {
     this.talkListeners = [];
     this.lastTalkMs = -Infinity; // when the sensor last reported talking
     this.readingListeners = []; // every pulse reading, kept or not (session recordings)
+    this.headListeners = [];
     this.replay = null; // { synthetic } while the server is replaying a recording, not a live camera
     this.lastReplayMs = -Infinity;
     this.failures = 0; // connection attempts that never opened
@@ -204,6 +205,8 @@ export class LiveSignal {
       } else if (m.type === "talk") {
         this.lastTalkMs = performance.now();
         this.talkListeners.forEach((fn) => fn(m));
+      } else if (m.type === "head") {
+        this.headListeners.forEach((fn) => fn(m));
       } else if (m.type === "status") {
         this.phoneStatus = m.status;
         this.phoneHint = m.hint;
@@ -213,6 +216,11 @@ export class LiveSignal {
 
   onPulse(fn) {
     this.listeners.push(fn);
+  }
+
+  /** Calls `fn({ motion, fps, t })` for each head movement message (body controls). */
+  onHead(fn) {
+    this.headListeners.push(fn);
   }
 
   /** Calls `fn(message, kept)` for every pulse reading that arrives, kept by the tracker or not. */
@@ -261,6 +269,7 @@ export class LiveSignal {
  * Hold P to act out extra panic: the pulse climbs while P is held and settles once released.
  * Press B to act out a deliberate double blink (throws a pebble, like blinking twice at the camera).
  * Press X to act out speaking (a voice ring, like talking in front of the camera).
+ * Hold E to act out keeping your head still (body controls: still for a second = vanish).
  * Development keys: "]" raise the resting pulse, "[" lower it, "\\" reset it.
  * Produces readings about once a second with a little noise, like the real SDK.
  */
@@ -280,6 +289,8 @@ export class MockSignal {
     this.listeners = [];
     this.blinkListeners = [];
     this.talkListeners = [];
+    this.headListeners = [];
+    this.nextHeadMs = 0;
     this.keys = keys ?? new Set();
     this.panicking = false;
     this.tension = 0; // 0..1, set by the game every frame
@@ -323,6 +334,10 @@ export class MockSignal {
     this.talkListeners.push(fn);
   }
 
+  onHead(fn) {
+    this.headListeners.push(fn);
+  }
+
   /** One "talk" message, sent the same way the camera sends one when you start speaking. */
   talk(nowMs) {
     const m = { type: "talk", t: Math.round(nowMs * 1000) };
@@ -358,6 +373,12 @@ export class MockSignal {
     if (nowMs >= this.nextBreathMs) {
       this.nextBreathMs = nowMs + 2500 + Math.random() * 1000;
       this.tracker.pushBreathing(this.breathRpm + (Math.random() - 0.5), nowMs);
+    }
+    // Head movement ten times a second: everyday fidgeting, or nearly none while E is held.
+    if (nowMs >= this.nextHeadMs) {
+      this.nextHeadMs = nowMs + 100;
+      const motion = this.keys.has("e") ? 0.02 + Math.random() * 0.02 : 0.25 + Math.random() * 0.25;
+      this.headListeners.forEach((fn) => fn({ type: "head", motion, fps: 15, t: Math.round(nowMs * 1000), atMs: nowMs }));
     }
     if (nowMs >= this.nextReadingMs) {
       this.nextReadingMs = nowMs + 800 + Math.random() * 600;

@@ -58,7 +58,10 @@ test("the example recording is marked synthetic and gives every section of the r
   assert.ok(s.heartRate.alarms.length === 1 && s.heartRate.alarms[0].rise > 10);
   assert.ok(s.detection.rings.heartbeat > 20 && s.detection.ringVsDeltaR > 0.5, "bigger rings when the pulse is higher");
   assert.equal(s.detection.chaptersCleared, 1);
+  assert.ok(s.head.messages > 500 && s.head.perSecond >= 9 && s.head.vanishByHead >= 1, "body controls: head data and a vanish by keeping still");
+  assert.ok(s.head.stillLine > 0.05 && s.head.stillLine < 0.15);
   const md = reportMarkdown([s]);
+  assert.match(md, /### Body controls/);
   for (const heading of ["Signal latency", "Signal reliability", "Heart rate response", "Detection triggers", "Player testing", "Failure handling"]) {
     assert.ok(md.includes(`## ${heading}`), heading);
   }
@@ -91,8 +94,13 @@ test("the browser replay feeds a recording's readings with their timing, labelle
   const pulses = [];
   replay.onPulse((m) => pulses.push(m));
   replay.update(0, 10000);
+  replay.update(0, 11500);
   assert.match(replay.phoneHint, /Chest not in view/, "the recorded framing hint comes first");
   assert.equal(pulses.length, 0);
+  const heads = [];
+  replay.onHead((m) => heads.push(m));
+  replay.update(0, 11800);
+  assert.ok(heads.length > 0 && heads.every((m) => m.atMs === 11800), "head movement is replayed too");
   replay.update(0, 10000 + 10000);
   assert.ok(pulses.length >= 3, "about a pulse a second once readings start");
   assert.ok(replay.phoneAlive(20000));

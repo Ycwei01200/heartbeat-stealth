@@ -117,6 +117,22 @@ export function analyzeSession({ meta, lines }) {
   const warned = events.filter((e) => e.label === "warned");
   const cleared = events.filter((e) => e.label === "escaped").length;
 
+  // --- Body controls: head movement from the face landmarks, and vanishing by keeping still.
+  const head = sensor.filter((l) => l.msg.type === "head");
+  const headGaps = head.slice(1).map((l, i) => (l.at - head[i].at) / 1000);
+  const vanishes = ev("vanish").filter((v) => v.state === "on");
+  const headInfo = {
+    messages: head.length,
+    perSecond: round(head.length / Math.max(1, (end - start) / 1000)),
+    landmarkFps: round(quantile(head.map((l) => l.msg.fps).filter(Number.isFinite), 0.5)),
+    sdkToServer: summary(head.filter((l) => l.msg.t > 0).map((l) => l.at - l.msg.t / 1000)),
+    longestGapS: round(headGaps.length ? Math.max(...headGaps) : null, 2),
+    stillLine: round(ev("calibrated")[0]?.headStill ?? vanishes.find((v) => Number.isFinite(v.headStill))?.headStill, 3),
+    medianMotion: round(quantile(head.map((l) => l.msg.motion), 0.5), 3),
+    vanishByHead: vanishes.filter((v) => v.method === "head").length,
+    vanishByKey: vanishes.filter((v) => v.method === "key").length,
+  };
+
   return {
     player: meta.player ?? "player",
     synthetic: Boolean(meta.synthetic),
@@ -162,6 +178,7 @@ export function analyzeSession({ meta, lines }) {
       practiceWarnings: warned.length,
       chaptersCleared: cleared,
     },
+    head: headInfo,
     failure: {
       pulseLost: lostPeriods.length,
       lostSeconds: lostPeriods.map((p) => round(((p.to ?? end) - p.from) / 1000)),
@@ -234,6 +251,15 @@ export function reportMarkdown(sessions, { charts = [] } = {}) {
     const mine = sessions.filter((s) => s.player === p);
     const deltas = mine.map((s) => s.heartRate.averageDelta).filter(Number.isFinite);
     out.push(`| ${p}${mine.every((s) => s.synthetic) ? " (synthetic)" : ""} | ${mine.length} | ${round(mine.reduce((a, s) => a + s.minutes, 0))} | ${mine.reduce((a, s) => a + s.detection.chaptersCleared, 0)} | ${mine.reduce((a, s) => a + s.detection.heardHeartbeat + s.detection.heardVoice, 0)} | ${mine.reduce((a, s) => a + s.detection.caught, 0)} | ${cell(round(mean(deltas)), " bpm")} |`);
+  }
+  if (sessions.some((s) => s.head.messages)) {
+    out.push("", "### Body controls (head still = vanish)", "");
+    out.push("| Session | Head messages / s | Landmark frames / s | SDK frame → server (ms) | Longest gap | Personal still line | Median movement | Vanished by head | by SPACE |", "|---|---|---|---|---|---|---|---|---|");
+    for (const s of sessions) {
+      const hd = s.head;
+      out.push(`| ${s.player} | ${cell(hd.perSecond)} | ${cell(hd.landmarkFps)} | ${lat(hd.sdkToServer)} | ${cell(hd.longestGapS, " s")} | ${cell(hd.stillLine)} | ${cell(hd.medianMotion)} | ${hd.vanishByHead} | ${hd.vanishByKey} |`);
+    }
+    out.push("", "Movement and the still line are in face widths per second.");
   }
   out.push("", "## Failure handling", "");
   out.push(`When no pulse reading has arrived for ${LOST_AFTER_S} s the game shows PULSE LOST, counts the player as at least half tense (so covering the camera never makes you silent) and disables vanishing until readings return.`, "");

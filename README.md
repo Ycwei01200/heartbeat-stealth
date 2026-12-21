@@ -209,16 +209,32 @@ lamps, sit fairly still. The first pulse value takes about 12 seconds.
 
 ## Controls
 
-`WASD` moves relative to your view · click the game, then move the **mouse** to orbit and look up or down ·
-`←` / `→` turn the view with the keyboard · scroll to adjust the third-person camera distance ·
-`V` toggles overhead view ·
-`Shift` sneak · `Space` vanish · `F` pulse attack · hold `Q` to aim a pebble, release to throw (or blink twice at the laptop camera) · hold `C` to hold your breath · `1`–`3` choose tarot · `G` cinematic effects on/off · `N` mute · `Esc` or `H` pause during a mission.
-Sample run only: hold `P` to act out panic, `B` to act out a double blink, `X` to act out talking.
+In a mission you only need `WASD`, the **mouse** and `Shift`, with `F` and `C` now and then:
+`WASD` moves relative to your view · click the game once, then move the **mouse** to look (or `←` / `→`) ·
+**click** to throw a pebble where you look (`Q` still works; or blink twice at the laptop camera) ·
+`Shift` sneak · `Space` vanish, or with **body controls** keep your head still for about a second ·
+`F` pulse attack · hold `C` to hold your breath · `1`–`3` choose tarot · `Esc` or `H` pause.
+The screen shows a hint only when it matters (a patrol close by: sneak; a lit brazier in reach:
+throw; a guard noticing you: vanish), not a list of keys. View (chase or overhead), mute, cinematic
+effects (on by default) and skipping the training are in **Settings** and the pause menu.
+
+**Body controls** (Settings → Controls): with the laptop camera, the helper asks the SDK for face
+landmarks (`MetricType.FACE_LANDMARKS`) and sends only one number about ten times a second: how fast
+your head moves, in face widths per second, worked out on the laptop (`HEAD=0` leaves it out,
+`HEAD_LOG=1` prints it with the landmark frame rate). Calibration measures how much you fidget sitting
+still and sets your personal "still" line. Keep still for about a second and you vanish (calm enough and
+with SHADOW, as with `Space`); you can still walk; turn or nod your head clearly, or run out of SHADOW,
+and you reappear. "Automatic" uses body controls only while a live camera sends head movement, so the
+web demo and the sample run start on the keyboard. Recordings (Technical validation) keep the head
+messages and every vanish, and the report has a Body controls table (messages and landmark frames a
+second, delay, your still line, vanishes by head and by `Space`).
+Sample run only: hold `P` to act out panic, `B` to act out a double blink, `X` to act out talking,
+hold `E` to act out a still head.
 Results screen: `C` saves the memory card (PNG), `L` the run report (JSON); both are made in the
 browser only when you ask and are not uploaded.
 
 The title screen and the pause menu also open **Settings** (difficulty Easy / Normal / Hard, large
-text, high contrast, motion effects, cinematic effects, mute, blink-to-throw, guards hear you talk; kept in the browser),
+text, high contrast, motion effects, cinematic effects, view, controls (body or keyboard), mute, blink-to-throw, guards hear you talk; kept in the browser),
 the illustrated **Manual**, and from the title **Chapters** (each chapter opens after you clear the one
 before it; the web demo and sample runs open all three). Normal difficulty is the game as tuned; Easy
 and Hard only scale the heartbeat rings, guard hearing and sight, and how fast Shadow charges. Under

@@ -157,22 +157,20 @@
     <p id="pause-reason">The mission and its timers are paused.</p>
     <dl>
       <dt><kbd>WASD</kbd></dt><dd id="move-help">Move relative to the camera</dd>
-      <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd id="turn-help">Turn the camera, or click the view to use the mouse</dd>
+      <dt>Mouse</dt><dd id="turn-help">Click the view, then move the mouse to look around (or <kbd>←</kbd> <kbd>→</kbd>)</dd>
+      <dt>Click</dt><dd>Throw a pebble where you look: lure guards, or hit a brazier to douse it (3 per site). Blinking twice at the laptop camera throws too</dd>
       <dt><kbd>SHIFT</kbd></dt><dd>Sneak to quiet your heartbeat rings</dd>
-      <dt><kbd>SPACE</kbd></dt><dd>Hold to vanish while calm enough and charged</dd>
-      <dt><kbd>F</kbd></dt><dd>Spend charge to stun guards on your next beat</dd>
-      <dt><kbd>Q</kbd></dt><dd>Hold to aim a pebble, release to throw: lure guards, or hit a brazier to douse it (3 per site)</dd>
-      <dt>Blink twice</dt><dd>With the laptop camera: a quick double blink throws a pebble straight ahead</dd>
+      <dt id="vanish-key"><kbd>SPACE</kbd></dt><dd id="vanish-help">Hold to vanish while calm enough and charged</dd>
+      <dt><kbd>F</kbd></dt><dd>Now and then: spend charge to stun guards on your next beat</dd>
+      <dt><kbd>C</kbd></dt><dd>Now and then: hold your breath for smaller rings for up to 3 s, then a louder gasp</dd>
       <dt>Talking</dt><dd>With the laptop camera: speaking sends a loud voice ring that guards can hear, even while you are vanished</dd>
-      <dt><kbd>C</kbd></dt><dd>Hold your breath: smaller heartbeat rings for up to 3 s, then a louder gasp</dd>
-      <dt><kbd>V</kbd> / <kbd>N</kbd></dt><dd>Switch view / mute audio</dd>
-      <dt><kbd>G</kbd></dt><dd>Cinematic lighting and lens effects on or off</dd>
     </dl>
-    <p id="sample-help" hidden>Sample pulse · hold <kbd>P</kbd> to simulate panic, press <kbd>B</kbd> to simulate a double blink, <kbd>X</kbd> to simulate talking. Use <kbd>[</kbd> or <kbd>]</kbd> to adjust it.</p>
+    <p id="sample-help" hidden>Sample pulse · hold <kbd>P</kbd> to simulate panic, press <kbd>B</kbd> to simulate a double blink, <kbd>X</kbd> to simulate talking, hold <kbd>E</kbd> to simulate keeping your head still (body controls). Use <kbd>[</kbd> or <kbd>]</kbd> to adjust it.</p>
     <div class="menu-actions">
       <button class="resume" id="resume-game" type="button" aria-keyshortcuts="Escape H" autofocus>Resume</button>
       <button id="pause-manual" type="button" aria-haspopup="dialog">Manual</button>
       <button id="pause-settings" type="button" aria-haspopup="dialog">Settings</button>
+      <button id="skip-training" type="button" hidden>Skip the training</button>
       <button id="quit-game" type="button">End run and return to title</button>
     </div>
   </dialog>
@@ -190,7 +188,13 @@
         <legend>Display</legend>
         <label class="choice"><input type="checkbox" name="largeText"><span>Large text</span></label>
         <label class="choice"><input type="checkbox" name="highContrast"><span>High contrast</span></label>
-        <label class="choice"><input type="checkbox" name="cinematic"><span>Cinematic lighting and lens effects <small>Also <kbd>G</kbd> in play. Needs WebGL.</small></span></label>
+        <label class="choice"><input type="checkbox" name="cinematic"><span>Cinematic lighting and lens effects <small>On by default. Needs WebGL.</small></span></label>
+        <label class="choice select-row"><span>View <small>Chase camera behind Iona, or the map from above.</small></span>
+          <select name="view">
+            <option value="third">Chase camera</option>
+            <option value="overhead">Overhead map</option>
+          </select>
+        </label>
         <label class="choice select-row"><span>Motion effects <small>Screen shake, marker bob and lens kick.</small></span>
           <select name="motion">
             <option value="system">Follow my system setting</option>
@@ -201,7 +205,14 @@
       </fieldset>
       <fieldset>
         <legend>Sound and camera</legend>
-        <label class="choice"><input type="checkbox" name="muted"><span>Mute all sound <small>Also <kbd>N</kbd>.</small></span></label>
+        <label class="choice select-row"><span>Controls <small>Body: keep your head still for a second to vanish (laptop camera). SPACE always works too.</small></span>
+          <select name="controls">
+            <option value="auto">Automatic (body with a live camera, keyboard otherwise)</option>
+            <option value="body">Body</option>
+            <option value="keyboard">Keyboard</option>
+          </select>
+        </label>
+        <label class="choice"><input type="checkbox" name="muted"><span>Mute all sound</span></label>
         <label class="choice"><input type="checkbox" name="blink"><span>Blink twice to throw a pebble <small>Laptop camera only. <kbd>Q</kbd> always works.</small></span></label>
         <label class="choice"><input type="checkbox" name="talk"><span>Guards hear you talk <small>Laptop camera only: speaking sends a loud voice ring. <kbd>X</kbd> acts it out in a sample run.</small></span></label>
       </fieldset>

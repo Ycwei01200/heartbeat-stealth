@@ -60,7 +60,7 @@ export function readRecording(file) {
   return parseRecording(readFileSync(file, "utf8"));
 }
 
-const GAME_EVENTS = new Set(["pulse", "ring", "event", "state", "signal", "run", "calibrated"]);
+const GAME_EVENTS = new Set(["pulse", "ring", "event", "state", "signal", "run", "calibrated", "vanish"]);
 
 /**
  * Accepts only the game's own telemetry shapes from the browser: a known event name and flat

@@ -2,15 +2,15 @@
 <rect width="900" height="164" fill="#0b1210"/>
 <text x="14" y="22" fill="#f4e6c7" font-weight="bold">Signal latency, ms (bar: 10th–90th percentile, tick: median)</text>
 <text x="292" y="50" fill="#d8cdb4" text-anchor="end">example (synthetic) · SDK frame → server</text>
-<rect x="462.2496049540522" y="40" width="130.8895392006799" height="12" fill="#5eead4" opacity="0.45"/>
-<line x1="508.7997457020695" x2="508.7997457020695" y1="38" y2="54" stroke="#f4e6c7" stroke-width="2"/><text x="599.1391441547321" y="50" fill="#9aa7a0">412</text>
+<rect x="453.2802413673625" y="40" width="144.7569797657198" height="12" fill="#5eead4" opacity="0.45"/>
+<line x1="522.1941791636041" x2="522.1941791636041" y1="38" y2="54" stroke="#f4e6c7" stroke-width="2"/><text x="604.0372211330823" y="50" fill="#9aa7a0">435</text>
 <text x="292" y="76" fill="#d8cdb4" text-anchor="end">example (synthetic) · server → game applies</text>
 <rect x="300" y="66" width="2" height="12" fill="#5eead4" opacity="0.45"/>
-<line x1="300" x2="300" y1="64" y2="80" stroke="#f4e6c7" stroke-width="2"/><text x="306.50718816352406" y="76" fill="#9aa7a0">0</text>
+<line x1="300" x2="300" y1="64" y2="80" stroke="#f4e6c7" stroke-width="2"/><text x="306.51031377110144" y="76" fill="#9aa7a0">0</text>
 <text x="292" y="102" fill="#d8cdb4" text-anchor="end">example (synthetic) · game applies → next ring</text>
-<rect x="330.9384779749665" y="92" width="303.29852178737605" height="12" fill="#5eead4" opacity="0.45"/>
-<line x1="480.0517980510342" x2="480.0517980510342" y1="90" y2="106" stroke="#f4e6c7" stroke-width="2"/><text x="640.2369997623425" y="102" fill="#9aa7a0">355</text>
+<rect x="323.78062173332694" y="92" width="311.3934631260968" height="12" fill="#5eead4" opacity="0.45"/>
+<line x1="481.16138874101006" x2="481.16138874101006" y1="90" y2="106" stroke="#f4e6c7" stroke-width="2"/><text x="641.1740848594237" y="102" fill="#9aa7a0">355</text>
 <text x="292" y="128" fill="#d8cdb4" text-anchor="end">example (synthetic) · SDK frame → ring</text>
-<rect x="558.3578862119948" y="118" width="311.6421137880052" height="12" fill="#5eead4" opacity="0.45"/>
-<line x1="706.3226034060194" x2="706.3226034060194" y1="116" y2="132" stroke="#f4e6c7" stroke-width="2"/><text x="876" y="128" fill="#9aa7a0">801</text>
+<rect x="571.2059795575478" y="118" width="298.79402044245217" height="12" fill="#5eead4" opacity="0.45"/>
+<line x1="699.5939972559094" x2="699.5939972559094" y1="116" y2="132" stroke="#f4e6c7" stroke-width="2"/><text x="876" y="128" fill="#9aa7a0">783</text>
 </svg>
