@@ -149,4 +149,4 @@ Readings arrive at an irregular rate and they're noisy. The game takes a median 
 
 ---
 
-Built with AI assistance: I wrote parts of the code myself and Claude helped with the rest; the illustrations were AI-generated for this game. I played every real-camera run myself and recorded the demo; the numbers and the results chart above come from my own run on 13 December. Credits: Presage SmartSpectra SDK, `ws` (MIT), `collisions` by Sinova (MIT), Phaser's `Angle.RotateTo` (MIT). Thanks to Presage and the DEV team for running the challenge.
+Built with AI assistance: I wrote parts of the code myself and Claude helped with the rest; the illustrations were AI-generated for this game. I played every real-camera run myself and recorded the demo; the pulse numbers and the results chart above come from my own run on 13 December, and the face-control numbers from my session on 21 December. Credits: Presage SmartSpectra SDK, `ws` (MIT), `collisions` by Sinova (MIT), Phaser's `Angle.RotateTo` (MIT). Thanks to Presage and the DEV team for running the challenge.
