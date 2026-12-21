@@ -765,14 +765,21 @@ canvas.addEventListener?.("click", (e) => {
   // mouse for looking around; after that each click throws. In the overhead view a click throws
   // the way Iona faces.
   if (state.mode === "play" && !state.controlsOpen) {
-    if (state.perspective !== "third" || document.pointerLockElement === canvas) {
+    // Where the page can't lock the mouse (some embeds and browsers refuse it), clicks throw anyway.
+    if (state.perspective !== "third" || document.pointerLockElement === canvas || pointerLockRefused || !canvas.requestPointerLock) {
       if (throwPebble()) state.clickThrows = (state.clickThrows || 0) + 1;
       return;
     }
     clearMouseTurn();
-    canvas.requestPointerLock?.()?.catch(clearMouseTurn);
+    canvas.requestPointerLock()?.catch?.(refusePointerLock);
   }
 });
+let pointerLockRefused = false;
+function refusePointerLock() {
+  pointerLockRefused = true;
+  clearMouseTurn();
+}
+document.addEventListener?.("pointerlockerror", refusePointerLock);
 addEventListener("mousemove", (e) => {
   if (document.pointerLockElement !== canvas || state.mode !== "play" || state.controlsOpen) return;
   mouseTurn += (e.movementX || 0) * MOUSE_TURN;

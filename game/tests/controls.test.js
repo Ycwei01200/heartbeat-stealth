@@ -145,6 +145,17 @@ test("in the game: a click throws, the view and controls are settings, hints onl
   canvasEvents.click({});
   assert.equal(hb.state.pebbles, 2, "a click throws a pebble");
   assert.equal(hb.state.stones.length, 1);
+  // Where the browser refuses to lock the mouse, clicks still throw.
+  doc.pointerLockElement = null;
+  const lock = canvas.requestPointerLock;
+  canvas.requestPointerLock = () => Promise.reject(new Error("refused"));
+  canvasEvents.click({});
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(hb.state.pebbles, 2, "the click that asked for the lock throws nothing");
+  canvasEvents.click({});
+  assert.equal(hb.state.pebbles, 1, "after a refused lock a click throws");
+  canvas.requestPointerLock = lock;
+  hb.state.pebbles = 2;
 
   // Hints: nothing when the coast is clear; a patrol close by asks you to sneak.
   for (const g of hb.state.guards) [g.x, g.y] = [p.x + 3000, p.y + 3000];
