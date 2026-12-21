@@ -13,7 +13,7 @@
 
 import { DOUSE_SECONDS, Level, LEVELS, TILE } from "./level.js";
 import { Guard, Camera, wrapAngle } from "./guard.js";
-import { PulseTracker, LiveSignal, MockSignal, clamp } from "./signals.js";
+import { PulseTracker, LiveSignal, MockSignal, clamp, freshness, LIGHT_LIMITS } from "./signals.js";
 import { Sound } from "./audio.js";
 import { drawRunChart } from "./chart.js";
 import { paintRomanMap } from "./roman-map.js";
@@ -33,7 +33,9 @@ import { Breath } from "./breath.js";
 import { buildReport, reportSentences } from "./report.js";
 import { BlinkGesture, blinkOptions } from "./blink.js";
 import { aimPoint, throwTarget, FLIGHT_SECONDS, guardsInEarshot, launchPebble, NOISE_RADIUS, PEBBLES_PER_LEVEL, pebblePosition } from "./distraction.js";
-import { advanceBeat, createWave, drawTarot, PULSE_COST, TAROT, WALL_REACH, waveRadius, waveReaches, WAVE_LIFE, WAVE_TRAVEL } from "./heartbeat.js";
+import { advanceBeat, createWave, drawTarot, PULSE_COST, ringReach, TAROT, UNITS_PER_METRE, WALL_REACH, waveRadius, waveReaches, WAVE_LIFE, WAVE_TRAVEL } from "./heartbeat.js";
+import { chapterOpen, DIFFICULTIES, loadSettings, loadUnlocked, normalizeSettings, reduceMotion, saveSettings, unlockAfter } from "./settings.js";
+import { buildManual } from "./manual.js";
 
 const W = 1280;
 const HUD_H = 0; // the world fills the canvas; the HUD floats over its corners
@@ -87,9 +89,18 @@ const COLORS = {
 
 const canvas = document.getElementById("game");
 const motionPreference = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+const store = (() => {
+  try {
+    return window.localStorage;
+  } catch {
+    return undefined;
+  }
+})();
+// Difficulty, text size, contrast, motion, mute and blink; see settings.js.
+let settings = loadSettings(store);
 
 function prefersReducedMotion() {
-  return motionPreference?.matches === true;
+  return reduceMotion(settings, motionPreference?.matches === true);
 }
 const hudCtx = canvas.getContext("2d");
 // The world is painted on its own canvas and graded on the GPU into #post, under the HUD.
@@ -151,6 +162,7 @@ const viewArt = {
   sneakFront: new Image(),
   sneakRear: new Image(),
 };
+viewArt.textures.crossOrigin = "anonymous"; // its pixels are read for the floor; allowed even if a host serves it elsewhere
 viewArt.textures.src = new URL("../assets/roman-night-materials.webp", import.meta.url).href;
 viewArt.guard.src = new URL("../assets/view-guard.png", import.meta.url).href;
 viewArt.canopy.src = new URL("../assets/view-canopy.png", import.meta.url).href;
@@ -190,13 +202,7 @@ const tracker = new PulseTracker();
 const keys = new Set();
 const breath = new Breath(); // C: hold breath to shrink heartbeat rings, then gasp
 // Chapter I training prompts; finishing or skipping them once is remembered by the browser.
-const tutorial = new Tutorial((() => {
-  try {
-    return window.localStorage;
-  } catch {
-    return undefined;
-  }
-})());
+const tutorial = new Tutorial(store);
 
 // The game starts on the live SDK signal. "T" on the title screen starts a sample run on a
 // simulated pulse (hold P to act out panic), so anyone can try the game without the phone.
@@ -209,6 +215,10 @@ let signal = live;
 // ?blink=off in the page address turns it off; ?blinkgap=900 allows a slower double blink.
 const BLINK = blinkOptions(typeof location !== "undefined" ? location.search : "");
 const blinkGesture = new BlinkGesture({ maxGapMs: BLINK.maxGapMs });
+/** Blink throws are on unless the page address or the settings turn them off. */
+function blinkOn() {
+  return BLINK.enabled && settings.blink;
+}
 live.onBlink((m) => onBlinkSignal(m, live));
 
 let level = new Level(0);
@@ -262,6 +272,12 @@ const state = {
   stones: [], // pebbles in flight
   noises: [], // { x, y, age }: rings where a pebble landed
   caughtReason: "",
+  startLevel: 0, // chapter the next run starts on (chapter select)
+  practice: false, // next run is practice: being spotted only warns
+  run: { difficulty: "normal", practice: false, startLevel: 0 }, // fixed when a run starts
+  menu: null, // "settings" | "manual" | "chapters" while one of those dialogs is open
+  hearReach: 0, // how far a guard can hear your heartbeat right now, world units
+  practiceWarnings: 0,
 };
 
 const startButton = document.querySelector?.("#start-game");
@@ -277,6 +293,8 @@ let pauseViewMs = 0;
 
 addEventListener("keydown", (e) => {
   sound.unlock();
+  // Settings, the manual and chapter select are ordinary dialogs: Tab, Enter and Escape work there.
+  if (state.menu) return;
   const k = e.key.toLowerCase();
   // A browser-initiated pointer unlock may deliver its Escape key after pointerlockchange.
   if (k === "escape" && performance.now() - pointerReleasedAt < 250) return;
@@ -328,7 +346,7 @@ function throwPebble() {
  * use, during play, count; a double blink throws straight ahead, where the player faces.
  */
 function onBlinkSignal(m, from) {
-  if (!BLINK.enabled || from !== signal || state.mode !== "play" || state.controlsOpen) return;
+  if (!blinkOn() || from !== signal || state.mode !== "play" || state.controlsOpen) return;
   if (!blinkGesture.push(Number(m.t), performance.now())) return;
   state.blinkThrows = (state.blinkThrows || 0) + 1;
   if (throwPebble()) fx.float("BLINK · PEBBLE THROWN", W / 2, H - 160, "#e4d8bd");
@@ -392,6 +410,166 @@ pauseMenu?.addEventListener("cancel", (e) => {
   e.preventDefault();
   if (performance.now() - pointerReleasedAt >= 250) resumeRun();
 });
+
+// ---------------------------------------------------------------- menus: settings, manual, chapters
+// Each is a <dialog> in index.html, opened from the title screen or the pause menu. While one is
+// open the game's own key handling stands aside, so Tab, Enter, Space and Escape work as usual.
+const titleMenu = document.querySelector?.("#title-menu");
+const menus = {
+  settings: document.querySelector?.("#settings-menu"),
+  manual: document.querySelector?.("#manual-menu"),
+  chapters: document.querySelector?.("#chapters-menu"),
+};
+let menuOpener = null;
+
+function openMenu(name, opener) {
+  const dialog = menus[name];
+  if (!dialog || state.menu) return false;
+  menuOpener = opener ?? null;
+  if (state.controlsOpen) pauseMenu?.close();
+  state.menu = name;
+  if (name === "settings") syncSettingsForm();
+  if (name === "chapters") refreshChapters();
+  dialog.showModal?.();
+  return true;
+}
+
+function closeMenu() {
+  const dialog = menus[state.menu];
+  if (!dialog) return;
+  state.menu = null;
+  dialog.close?.();
+  if (state.controlsOpen) {
+    pauseMenu?.showModal();
+    document.querySelector?.("#resume-game")?.focus?.();
+  } else {
+    menuOpener?.focus?.();
+  }
+  menuOpener = null;
+}
+
+for (const [name, dialog] of Object.entries(menus)) {
+  dialog?.addEventListener("cancel", (e) => {
+    e.preventDefault();
+    if (state.menu === name) closeMenu();
+  });
+  // A browser can close a dialog on its own (a second quick Escape); never leave the game's keys waiting.
+  dialog?.addEventListener("close", () => {
+    if (state.menu === name) closeMenu();
+  });
+}
+for (const name of Object.keys(menus)) {
+  const opener = document.querySelector?.(`#open-${name}`);
+  opener?.addEventListener("click", () => {
+    sound.unlock();
+    openMenu(name, opener);
+  });
+  const fromPause = document.querySelector?.(`#pause-${name}`);
+  fromPause?.addEventListener("click", () => openMenu(name, fromPause));
+  document.querySelector?.(`#${name}-done`)?.addEventListener("click", closeMenu);
+}
+
+/** Saves a change to the settings and applies it at once. */
+function updateSettings(change) {
+  settings = normalizeSettings({ ...settings, ...change });
+  saveSettings(store, settings);
+  applySettings();
+}
+
+function applySettings() {
+  const body = document.body;
+  body?.classList?.toggle("large-text", settings.largeText);
+  body?.classList?.toggle("high-contrast", settings.highContrast);
+  if (sound.muted !== settings.muted) sound.toggleMute();
+}
+
+const settingsForm = document.querySelector?.("#settings-form");
+function syncSettingsForm() {
+  if (!settingsForm?.elements) return;
+  const f = settingsForm.elements;
+  if (f.difficulty) f.difficulty.value = settings.difficulty;
+  if (f.motion) f.motion.value = settings.motion;
+  for (const name of ["largeText", "highContrast", "blink", "muted"]) if (f[name]) f[name].checked = settings[name];
+  if (f.cinematic) {
+    f.cinematic.checked = Boolean(cinematic && post);
+    f.cinematic.disabled = !post || postLost;
+  }
+  const note = document.querySelector?.("#difficulty-note");
+  if (note) {
+    note.textContent = state.controlsOpen
+      ? `This run stays on ${difficulty().label}. A change applies from your next run.`
+      : "Applies from the next run you start.";
+  }
+}
+settingsForm?.addEventListener("change", () => {
+  const f = settingsForm.elements;
+  updateSettings({
+    difficulty: f.difficulty?.value,
+    motion: f.motion?.value,
+    largeText: f.largeText?.checked,
+    highContrast: f.highContrast?.checked,
+    blink: f.blink?.checked,
+    muted: f.muted?.checked,
+  });
+  if (f.cinematic && f.cinematic.checked !== Boolean(cinematic && post)) toggleCinematic();
+});
+settingsForm?.addEventListener("submit", (e) => e.preventDefault());
+
+// The field manual: contents on the left, picture and explanation on the right.
+const manual = buildManual(document, {
+  nav: document.querySelector?.("#manual-nav"),
+  view: document.querySelector?.("#manual-view"),
+});
+manual?.show(0);
+
+// Chapter select: open chapters are buttons; the web demo (no game server) and sample runs open all three.
+const chapterList = document.querySelector?.("#chapter-list");
+const practiceBox = document.querySelector?.("#practice-mode");
+
+function chaptersAllOpen() {
+  return live.serverMissing || isSample();
+}
+
+function refreshChapters() {
+  if (!chapterList?.replaceChildren) return;
+  const unlocked = loadUnlocked(store, LEVELS.length);
+  const allOpen = chaptersAllOpen();
+  const note = document.querySelector?.("#chapters-note");
+  if (note) note.textContent = allOpen ? "Web demo: every chapter is open." : "Clear a chapter to open the next one.";
+  chapterList.replaceChildren();
+  LEVELS.forEach((def, index) => {
+    const open = chapterOpen(index, { unlocked, allOpen });
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "chapter";
+    button.disabled = !open;
+    const title = document.createElement("strong");
+    title.textContent = `${ROMAN[index]} · ${def.name.replace(/^\d+ · /, "")}`;
+    const line = document.createElement("span");
+    line.textContent = open ? CHAPTER_FLAVOUR[index] : `Locked · clear chapter ${ROMAN[index - 1]} to open it`;
+    button.append(title, line);
+    button.addEventListener("click", () => startChapter(index, { practice: Boolean(practiceBox?.checked) }));
+    const item = document.createElement("li");
+    item.append(button);
+    chapterList.append(item);
+  });
+}
+
+/** Starts a run on chapter `index` (calibration first, as always), with no tarot cards. */
+function startChapter(index, { practice = false } = {}) {
+  if (state.mode !== "title") return false;
+  if (!chapterOpen(index, { unlocked: loadUnlocked(store, LEVELS.length), allOpen: chaptersAllOpen() })) return false;
+  if (state.menu) {
+    menus[state.menu]?.close?.();
+    state.menu = null;
+    menuOpener = null;
+  }
+  onKey("enter"); // the same start as the PLAY button: calibrate, or the sample pulse without a camera
+  state.startLevel = index;
+  state.practice = practice;
+  canvas.focus?.();
+  return true;
+}
 
 // Mouse steering: click the game to lock the pointer, then move the mouse to swing the view around Iona.
 let mouseTurn = 0;
@@ -473,7 +651,10 @@ document.addEventListener?.("pointerlockchange", () => {
 });
 
 function onKey(k) {
-  if (k === "n") sound.toggleMute();
+  if (k === "n") {
+    sound.toggleMute();
+    updateSettings({ muted: sound.muted });
+  }
   if (k === "g") toggleCinematic();
   if (state.controlsOpen) {
     if (k === "h" || k === "escape") resumeRun();
@@ -597,11 +778,16 @@ function resumeRun() {
 
 function syncMenu() {
   if (startButton) startButton.hidden = state.mode !== "title";
+  if (titleMenu) titleMenu.hidden = state.mode !== "title";
   if (pauseButton) pauseButton.hidden = !PAUSABLE_MODES.includes(state.mode);
 }
 
 function setMode(mode) {
   if (mode !== "play") releasePointer();
+  if (mode === "title") {
+    state.startLevel = 0;
+    state.practice = false;
+  }
   if (mode !== "play") mock?.setTension(0);
   // Blinks made before play (calibration, the intro card) never pair with one made during it.
   if (mode === "play" && state.mode !== "play") blinkGesture.pendingUs = null;
@@ -609,6 +795,10 @@ function setMode(mode) {
   state.modeTime = 0;
   if (state.controlsOpen) pauseMenu?.close();
   state.controlsOpen = false;
+  if (state.menu) {
+    menus[state.menu]?.close?.();
+    state.menu = null;
+  }
   syncMenu();
   sound.setScene(SCENE_FOR_MODE[mode] ?? "play");
   if (["intro", "clear", "win"].includes(mode)) {
@@ -633,8 +823,17 @@ function finishCalibration() {
   state.levelStats = [];
   state.tarot = [];
   state.tarotOffer = [];
+  state.practiceWarnings = 0;
+  // Difficulty and practice are fixed for the whole run; a chapter picked from the menu
+  // starts clean, with no tarot cards, so its numbers are the chapter's own.
+  state.run = { difficulty: settings.difficulty, practice: state.practice, startLevel: state.startLevel };
   tracker.history = tracker.history.filter((h) => h.tMs >= state.runStartMs - 1000);
-  loadLevel(0);
+  loadLevel(state.startLevel);
+}
+
+/** The multipliers of the run in progress (Normal = all 1). */
+function difficulty() {
+  return DIFFICULTIES[state.run.difficulty] ?? DIFFICULTIES.normal;
 }
 
 function loadLevel(index) {
@@ -649,11 +848,12 @@ function loadLevel(index) {
     state.guards.push(guard);
     return { def, guard, fired: false };
   });
+  for (const g of state.guards) g.sightScale = difficulty().sight;
   state.intelLeft = level.intel.map((p) => ({ ...p }));
   viewArt.ambient.reset(level);
   state.pebbles = PEBBLES_PER_LEVEL;
   breath.reset();
-  state.cur = { name: level.name, stressSum: 0, time: 0, caught: 0, intel: 0, intelTotal: level.intel.length, score: 0,
+  state.cur = { index, name: level.name, stressSum: 0, time: 0, caught: 0, intel: 0, intelTotal: level.intel.length, score: 0,
     invisibleTime: 0, slowBreathTime: 0 };
   state.levelStats.push(state.cur);
   state.hasCore = false;
@@ -811,6 +1011,7 @@ function updatePlayerPose(player, dt, hasInput, pivoting) {
 // ---------------------------------------------------------------- update
 
 let lastMs = performance.now();
+applySettings();
 syncMenu();
 function frame(nowMs) {
   const dt = clamp((nowMs - lastMs) / 1000, 0, 0.05);
@@ -972,7 +1173,7 @@ function update(dt, nowMs) {
     const recharge = inShadow ? (hasTarot("hermit") ? 0.28 : 0.14) : 0.07;
     const slow = slowBreathing(nowMs);
     if (slow && state.charge < 1) cur.slowBreathTime += dt;
-    state.charge = Math.min(1, state.charge + dt * recharge * (slow ? SLOW_BREATH_BONUS : 1));
+    state.charge = Math.min(1, state.charge + dt * recharge * (slow ? SLOW_BREATH_BONUS : 1) * difficulty().charge);
   }
   if (state.invisible && !wasInvisible) sound.vanish();
 
@@ -995,6 +1196,10 @@ function update(dt, nowMs) {
   advanceWaves(dt);
   advancePebbles(dt);
   if (breath.update(dt, keys.has("c")) === "gasp") sound.gasp();
+  const reach = ringReach(stress, {
+    moving: inputLength > 0, sneaking, moon: hasTarot("moon"), breathScale: breath.ringScale, difficulty: difficulty().ring,
+  });
+  state.hearReach = state.invisible ? 0 : reach * difficulty().hearing;
   let pulsed = false;
   if (beat) {
     const attack = state.pulseQueued;
@@ -1005,8 +1210,6 @@ function update(dt, nowMs) {
       state.charge = Math.max(0, state.charge - pulseCost());
       state.pings.push(createWave(p, 110, hasTarot("tower") ? 3 : 1.8));
     } else if (!state.invisible) {
-      const motion = inputLength ? (sneaking ? 0.75 : 1.15) : 0.6;
-      const reach = (45 + 165 * stress) * motion * (hasTarot("moon") ? 0.75 : 1) * breath.ringScale;
       state.pings.push(createWave(p, reach));
     }
   }
@@ -1114,9 +1317,10 @@ function advanceWaves(dt) {
     if (previousAge >= WAVE_TRAVEL) continue;
     for (const g of state.guards) {
       if (!(g instanceof Guard) || g.dormant || (!wave.stun && g.state !== "patrol")) continue;
-      if (Math.hypot(g.x - wave.x, g.y - wave.y) > waveRadius(wave)) continue;
+      const hearing = wave.stun ? 1 : difficulty().hearing;
+      if (Math.hypot(g.x - wave.x, g.y - wave.y) > waveRadius(wave) * hearing) continue;
       const clear = level.lineOfSight(wave.x, wave.y, g.x, g.y);
-      if (!waveReaches(wave, g, clear, previousAge)) continue;
+      if (!waveReaches(wave, g, clear, previousAge, hearing)) continue;
       if (wave.stun) {
         g.stun(wave.stun);
         sound.blip(260, 0.15);
@@ -1190,6 +1394,7 @@ function startLockdown() {
 }
 
 function getCaught(reason) {
+  if (state.run.practice) return practiceWarning(reason);
   state.cur.caught += 1;
   state.caughtReason = reason;
   state.player.moving = false;
@@ -1197,6 +1402,20 @@ function getCaught(reason) {
   sound.caught();
   state.shake = 1;
   setMode("caught");
+}
+
+/** Practice mode: being spotted or running out of time only warns you; play carries on. */
+function practiceWarning(reason) {
+  state.practiceWarnings += 1;
+  state.detection = 0;
+  state.spotted = false;
+  state.respawnGrace = 2;
+  if (reason === "DOORS SEALED" && level.def.escapeTimer) state.escape = level.def.escapeTimer;
+  for (const g of state.guards) if (g.aware) g.aware = 0;
+  sound.suspicious();
+  addEvent("warned");
+  fx.showBanner(`PRACTICE · ${reason}`, reason === "DOORS SEALED" ? "The doors would have sealed. The timer starts again." :
+    "This would have sent you back to the checkpoint. Keep going.", COLORS.guard, 2.2);
 }
 
 function clearLevel() {
@@ -1207,9 +1426,11 @@ function clearLevel() {
   state.escape = 0;
   state.lockdown = 0;
   state.alarmIn = 0;
+  unlockAfter(store, state.levelIndex, LEVELS.length);
   if (state.levelIndex + 1 >= LEVELS.length) {
     state.runEndMs = performance.now();
-    saveBest(totalScore());
+    // Only a full, scored run from chapter I can set the best score.
+    if (runScored()) saveBest(totalScore());
     setMode("win");
   } else {
     state.tarotOffer = drawTarot(state.tarot);
@@ -1317,6 +1538,10 @@ function totalScore() {
   const done = state.levelStats.filter((s) => s.score > 0 || s.time > 0);
   if (!done.length) return 0;
   return Math.round(done.reduce((a, s) => a + s.score, 0) / done.length);
+}
+
+function runScored() {
+  return !state.run.practice && state.run.startLevel === 0;
 }
 
 function rankLetter(score) {
@@ -2014,6 +2239,7 @@ function drawVignette(nowMs = performance.now()) {
 // ---------------------------------------------------------------- HUD and screens
 
 function panel(x, y, w, h, alpha = 0.84) {
+  if (settings.highContrast) alpha = Math.max(alpha, 0.95);
   ctx.save();
   const body = ctx.createLinearGradient(x, y, x, y + h);
   body.addColorStop(0, `rgba(27,43,38,${alpha})`);
@@ -2073,9 +2299,14 @@ function roundRect(x, y, w, h, r) {
   ctx.closePath();
 }
 
+/** Large text (settings) enlarges the small HUD and menu text by a fifth; titles stay as drawn. */
+function px(size) {
+  return settings.largeText && size <= 15 ? Math.round(size * 1.2) : size;
+}
+
 function text(str, x, y, { size = 14, color = COLORS.text, align = "left", bold = false, serif = false, mono = false, italic = false, maxWidth } = {}) {
   const face = serif ? SERIF : mono ? MONO : SANS;
-  ctx.font = `${italic ? "italic " : ""}${bold ? "bold " : ""}${size}px ${face}`;
+  ctx.font = `${italic ? "italic " : ""}${bold ? "bold " : ""}${px(size)}px ${face}`;
   ctx.fillStyle = color;
   ctx.textAlign = align;
   if (maxWidth) ctx.fillText(str, x, y, maxWidth);
@@ -2160,7 +2391,7 @@ function keyCap(label, x, y) {
 
 function keyCapWidth(label) {
   ctx.save();
-  ctx.font = `bold 12px ${SANS}`;
+  ctx.font = `bold ${px(12)}px ${SANS}`;
   const w = Math.max(26, ctx.measureText(label).width + 16);
   ctx.restore();
   return w;
@@ -2170,7 +2401,7 @@ function keyCapWidth(label) {
 function keyLine(parts, cx, y) {
   const gap = 8;
   ctx.save();
-  ctx.font = `bold 12px ${SANS}`;
+  ctx.font = `bold ${px(12)}px ${SANS}`;
   const widths = parts.map((p) => (p.key ? keyCapWidth(p.key) : ctx.measureText(p.text).width));
   ctx.restore();
   let x = cx - (widths.reduce((a, b) => a + b, 0) + gap * (parts.length - 1)) / 2;
@@ -2193,7 +2424,7 @@ function drawSignalBadge(x, y, stale = false) {
     : "WAITING FOR CAMERA";
   const col = sample ? COLORS.camera : stale ? "#f97316" : alive ? COLORS.exit : COLORS.dim;
   ctx.save();
-  ctx.font = `bold 12px ${SANS}`;
+  ctx.font = `bold ${px(12)}px ${SANS}`;
   const w = ctx.measureText(label).width + 34;
   ctx.restore();
   // A small dark pill behind the status, so it reads over the scene.
@@ -2211,6 +2442,61 @@ function drawSignalBadge(x, y, stale = false) {
   text(label, x + 18, y, { size: 12, color: col, bold: true });
 }
 
+/** Seconds since each signal last arrived, and whether the blink gesture is in use. */
+function signalAges(nowMs) {
+  const blink = !blinkOn() ? "off" : isSample() ? "sample" : (nowMs - live.lastBlinkMs) / 1000;
+  return {
+    heart: tracker.staleness(nowMs),
+    breath: tracker.breathingAtMs == null ? Infinity : (nowMs - tracker.breathingAtMs) / 1000,
+    blink,
+  };
+}
+
+const LIGHT_COLORS = { fresh: COLORS.exit, late: "#fbbf24", off: "#5b6472", sample: COLORS.camera };
+
+/**
+ * Under the signal badge: one light each for the pulse, breathing and blinks (green fresh,
+ * amber late, grey off), and how far a guard can hear your heartbeat in the open right now.
+ */
+function drawSignalLights(x, y, nowMs) {
+  const ages = signalAges(nowMs);
+  const items = [["HEART", "heart"], ["BREATH", "breath"], ["BLINK", "blink"]].map(([label, id]) =>
+    ({ label, state: freshness(ages[id], LIGHT_LIMITS[id]) }));
+  const metres = state.hearReach / UNITS_PER_METRE;
+  const reachLabel = state.invisible ? "Vanished · your heart is silent"
+    : tracker.staleness(nowMs) > 8 ? "Pulse lost · guards hear you as tense"
+    : `Guards hear your heart within ${metres.toFixed(1)} m`;
+  ctx.save();
+  ctx.font = `bold ${px(11)}px ${SANS}`;
+  const widths = items.map((it) => ctx.measureText(it.label).width + 18);
+  const rowW = widths.reduce((a, b) => a + b, 0) + 10 * (items.length - 1);
+  const reachW = ctx.measureText(reachLabel).width;
+  ctx.restore();
+  const w = Math.max(rowW, reachW) + 20;
+  const lineH = px(11) + 7;
+  ctx.fillStyle = settings.highContrast ? "rgba(9,17,14,0.92)" : "rgba(9,17,14,0.6)";
+  roundRect(x - 8, y - 14, w, lineH * 2 + 8, 9);
+  ctx.fill();
+  let lx = x;
+  items.forEach((it, i) => {
+    const col = LIGHT_COLORS[it.state];
+    ctx.save();
+    ctx.fillStyle = col;
+    if (it.state === "fresh") {
+      ctx.shadowColor = col;
+      ctx.shadowBlur = 8;
+    }
+    ctx.beginPath();
+    ctx.arc(lx + 5, y - 4, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    text(it.label, lx + 14, y, { size: 11, bold: true, color: it.state === "off" ? "#8a94a3" : "#e6dcc4" });
+    lx += widths[i] + 10;
+  });
+  const reachColor = state.invisible ? COLORS.calm : state.hearReach > 150 ? "#ffb4a8" : GOLD_LIGHT;
+  text(reachLabel, x, y + lineH, { size: 11, bold: true, color: reachColor });
+}
+
 function openingLesson() {
   return state.mode === "play" && tutorial.active && tutorial.index < 2 &&
     !state.hasCore && !state.invisible && !state.pulseQueued && !state.spotted && state.detection < 0.05;
@@ -2219,7 +2505,7 @@ function openingLesson() {
 function drawHud(nowMs) {
   // A soft dark scrim along the top keeps the HUD readable over a bright sky.
   const scrim = ctx.createLinearGradient(0, 0, 0, 220);
-  scrim.addColorStop(0, "rgba(5,9,8,0.62)");
+  scrim.addColorStop(0, settings.highContrast ? "rgba(5,9,8,0.85)" : "rgba(5,9,8,0.62)");
   scrim.addColorStop(1, "rgba(5,9,8,0)");
   ctx.fillStyle = scrim;
   ctx.fillRect(0, 0, W, 220);
@@ -2242,6 +2528,7 @@ function drawHud(nowMs) {
     drawPulseStrip(32, 138, 248, 40, nowMs);
   }
   drawSignalBadge(26, quietOpening ? 140 : 204, stale > 8);
+  if (!quietOpening) drawSignalLights(26, 232, nowMs);
 
   // Top centre: where you are and what to do next.
   const cx = W / 2;
@@ -2292,6 +2579,7 @@ function drawHud(nowMs) {
     ctx.shadowBlur = 6;
     text(msg, cx, 118, { size: 15, bold: true, color: col, align: "center", maxWidth: 420 });
     ctx.restore();
+    if (state.run.practice) text("PRACTICE · spotted only warns · not scored", cx, 142, { size: 11, bold: true, align: "center", color: COLORS.guard });
   }
 
   // Bottom right: nerves, shadow and the keys that use them.
@@ -2308,7 +2596,7 @@ function drawHud(nowMs) {
   ctx.fillRect(px + 16 + 282 * SHAKY, py + 28, 2, 14);
   text("SHADOW", px + 16, py + 60, { size: 11, bold: true, color: GOLD });
   if (breathingRpm != null) {
-    text(`BREATH ${Math.round(breathingRpm)}/min`, px + 80, py + 60,
+    text(`BREATH ${Math.round(breathingRpm)}/min`, px + (settings.largeText ? 94 : 80), py + 60,
       { size: 11, bold: true, color: breathingRpm <= SLOW_BREATH ? COLORS.calm : "#9aa8b5" });
   }
   text(`${Math.round(state.charge * 100)}%`, px + 298, py + 60, { size: 12, bold: true, align: "right", color: COLORS.calm });
@@ -2352,7 +2640,7 @@ function drawPebbleCount(x, y) {
   }
   ctx.restore();
   // Same length as the plain hint, so it fits above the nerves panel.
-  const throwHint = !BLINK.enabled ? "hold Q to aim · release to throw" : isSample() ? "hold Q to throw · B = blink twice" :
+  const throwHint = !blinkOn() ? "hold Q to aim · release to throw" : isSample() ? "hold Q to throw · B = blink twice" :
     live.blinksArriving() ? "hold Q to throw · or blink twice" : "hold Q to aim · release to throw";
   text(state.pebbles ? throwHint : "no pebbles left", x + PEBBLES_PER_LEVEL * 16 + 6, y,
     { size: 11, color: state.pebbles ? "#c9bfa8" : "#7d7565" });
@@ -2429,7 +2717,7 @@ function drawLaurel(cx, y, w) {
 function drawObjectiveSteps(cx, y, maxWidth) {
   const steps = ["STEAL THE CORE", "SURVIVE THE ALARM", "REACH THE EXIT"];
   const now = objectiveStep();
-  ctx.font = `bold 11px ${SANS}`;
+  ctx.font = `bold ${px(11)}px ${SANS}`;
   const widths = steps.map((s) => ctx.measureText(s).width + 34);
   const gap = 14;
   const total = widths.reduce((a, b) => a + b, 0) + gap * (steps.length - 1);
@@ -2489,7 +2777,7 @@ function drawTutorial() {
 /** Reminder for sample runs: the one key that shows off the whole mechanic. */
 function drawSampleChip() {
   const label = mock.panicking ? "PANIC · let go of P to calm down" : "SAMPLE RUN · hold P to act out panic";
-  ctx.font = `bold 13px ${SANS}`;
+  ctx.font = `bold ${px(13)}px ${SANS}`;
   const w = ctx.measureText(label).width + 28;
   panel(20, H - 50, w, 30, 0.84);
   if (mock.panicking) {
@@ -2667,7 +2955,7 @@ function easeOut(k) {
 /** keyLine, but starting at x instead of centred. */
 function keyLineLeft(parts, x, y) {
   ctx.save();
-  ctx.font = `bold 12px ${SANS}`;
+  ctx.font = `bold ${px(12)}px ${SANS}`;
   const widths = parts.map((p) => (p.key ? keyCapWidth(p.key) : ctx.measureText(p.text).width));
   ctx.restore();
   keyLine(parts, x + (widths.reduce((a, b) => a + b, 0) + 8 * (parts.length - 1)) / 2, y);
@@ -3007,13 +3295,15 @@ function drawWin() {
     ctx.globalAlpha *= appear;
     ctx.translate(0, (1 - appear) * 20);
     panel(x, y, cardW, 96, 0.88);
-    text(`${ROMAN[i]} · ${st.name.replace(/^\d+ · /, "")}`, x + 18, y + 28, { size: 16, bold: true, serif: true, color: GOLD_LIGHT });
+    text(`${ROMAN[st.index ?? i]} · ${st.name.replace(/^\d+ · /, "")}`, x + 18, y + 28, { size: 16, bold: true, serif: true, color: GOLD_LIGHT });
     text(`calm ${st.score}   spotted ${st.caught}×   intel ${st.intel}/${st.intelTotal}   ${st.time.toFixed(0)} s`, x + 18, y + 56, { size: 12, color: "#d8cdb4" });
     const letter = rankLetter(st.score);
     text(letter, x + cardW - 26, y + 66, { size: 44, bold: true, serif: true, align: "right", color: RANK_COLORS[letter] });
     ctx.restore();
   });
-  text(`baseline ${tracker.calibratedBaseline ? Math.round(tracker.calibratedBaseline) : "--"} bpm at calibration, ${tracker.baseline ? Math.round(tracker.baseline) : "--"} at the end   ·   best ever ${loadBest()}`, W / 2, 262, { size: 12, align: "center", color: COLORS.dim });
+  const runNote = state.run.practice ? `practice · ${state.practiceWarnings} warnings · not scored`
+    : state.run.startLevel ? "started from a chapter · best not recorded" : `best ever ${loadBest()}`;
+  text(`${difficulty().label} · baseline ${tracker.calibratedBaseline ? Math.round(tracker.calibratedBaseline) : "--"} bpm at calibration, ${tracker.baseline ? Math.round(tracker.baseline) : "--"} at the end   ·   ${runNote}`, W / 2, 262, { size: 12, align: "center", color: COLORS.dim });
   panel(80, 278, W - 160, 400, 0.6);
   drawRunChart(ctx, {
     x: 100,
@@ -3060,6 +3350,16 @@ window.__hb = {
   blink: (m) => onBlinkSignal(m, signal),
   blinkGesture,
   loadLevel,
+  get settings() {
+    return settings;
+  },
+  updateSettings,
+  openMenu,
+  closeMenu,
+  startChapter,
+  get difficulty() {
+    return difficulty();
+  },
   step(seconds, dt = 1 / 30) {
     // Simulated time moves with the steps, so readings and timers advance together.
     const t0 = (stepClock = Math.max(stepClock, performance.now()));

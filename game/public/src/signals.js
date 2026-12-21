@@ -326,6 +326,18 @@ export class MockSignal {
   }
 }
 
+/**
+ * Signal lights: how long (seconds) a reading may be old and still count as fresh or late.
+ * Breathing and blinks arrive less often than the pulse, so they get longer limits.
+ */
+export const LIGHT_LIMITS = { heart: { fresh: 3, late: 8 }, breath: { fresh: 8, late: 15 }, blink: { fresh: 10, late: 30 } };
+
+/** "fresh" | "late" | "off" for an age in seconds; "off" and "sample" pass straight through. */
+export function freshness(age, { fresh, late }) {
+  if (age === "off" || age === "sample") return age;
+  return age <= fresh ? "fresh" : age <= late ? "late" : "off";
+}
+
 export function median(values) {
   const s = [...values].sort((a, b) => a - b);
   const n = s.length;

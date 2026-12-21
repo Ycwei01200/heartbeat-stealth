@@ -579,8 +579,16 @@ function drawGround(ctx, level, camera, cos, sin, width, height, horizon, focal,
   const surface = art.floorSurface;
   if (!surface || !art.textures.naturalWidth) return;
   if (!surface.tiles) {
+    if (surface.unreadable) return;
     surface.atlasContext.drawImage(art.textures, 0, 0, FLOOR_ATLAS_SIZE, FLOOR_ATLAS_SIZE);
-    surface.tiles = surface.atlasContext.getImageData(0, 0, FLOOR_ATLAS_SIZE, FLOOR_ATLAS_SIZE)?.data;
+    try {
+      surface.tiles = surface.atlasContext.getImageData(0, 0, FLOOR_ATLAS_SIZE, FLOOR_ATLAS_SIZE)?.data;
+    } catch {
+      // The texture came from another origin without CORS (some static hosts redirect images):
+      // keep the plain floor instead of stopping the whole frame.
+      surface.unreadable = true;
+      return;
+    }
     surface.frame = surface.context.createImageData(surface.canvas.width, surface.canvas.height);
   }
   if (!surface.tiles || !surface.frame) return;

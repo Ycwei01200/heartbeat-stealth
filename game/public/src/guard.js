@@ -16,6 +16,7 @@ export class Guard {
     this.waitTime = def.wait;
     this.entryHold = def.entryHold ?? 0;
     this.entryAngle = (def.heading ?? 0) * Math.PI / 180;
+    this.sightScale = 1; // difficulty: scales cone length and width (1 = as tuned)
     this.reset();
   }
 
@@ -66,11 +67,11 @@ export class Guard {
 
   /** Cone length grows with the player's stress: a racing heart makes you easier to spot. */
   range(stress) {
-    return BASE_RANGE * (1 + 0.55 * stress);
+    return BASE_RANGE * (1 + 0.55 * stress) * this.sightScale;
   }
 
   get fov() {
-    return FOV;
+    return FOV * this.sightScale;
   }
 
   /**
@@ -200,7 +201,7 @@ export class Guard {
     const r = this.range(stress);
     if (d > r) return 0;
     const diff = Math.abs(wrapAngle(Math.atan2(dy, dx) - this.angle));
-    if (diff > FOV / 2 && d > 26) return 0; // very close counts even outside the cone
+    if (diff > this.fov / 2 && d > 26) return 0; // very close counts even outside the cone
     if (!this.level.lineOfSight(this.x, this.y, px, py)) return 0;
     return 1 - (d / r) * 0.6; // nearer = clearer
   }
@@ -221,6 +222,7 @@ export class Camera {
     this.t = 0;
     this.angle = this.base;
     this.state = "camera";
+    this.sightScale = 1;
     this.alertFlash = 0;
     this.aware = 0;
     this.dormant = false;
@@ -242,11 +244,11 @@ export class Camera {
   }
 
   get fov() {
-    return (48 * Math.PI) / 180;
+    return (48 * Math.PI) / 180 * this.sightScale;
   }
 
   range(stress) {
-    return 250 * (1 + 0.4 * stress);
+    return 250 * (1 + 0.4 * stress) * this.sightScale;
   }
 
   update(dt) {

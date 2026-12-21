@@ -43,6 +43,9 @@ phone connection, so the title screen offers the sample run straight away (press
 5. Grab the core, survive the alarm, reach the exit. On the results screen press **L** to save the
    run's numbers (pulse rise at the alarm, time back to baseline, breathing).
 
+Short on time? **Chapters** on the title screen jumps straight to any chapter in the web demo (tick
+**Practice mode** so being spotted only warns you), and **Manual** explains every mechanic with pictures.
+
 ### What makes it different
 
 Many heart-rate games use your pulse only as a threat. Here a calm pulse is also a **resource**:
@@ -195,6 +198,14 @@ lamps, sit fairly still. The first pulse value takes about 12 seconds.
 `V` toggles overhead view ·
 `Shift` sneak · `Space` vanish · `F` pulse attack · hold `Q` to aim a pebble, release to throw (or blink twice at the laptop camera) · hold `C` to hold your breath · `1`–`3` choose tarot · `G` cinematic effects on/off · `N` mute · `Esc` or `H` pause during a mission.
 Sample run only: hold `P` to act out panic, `B` to act out a double blink.
+
+The title screen and the pause menu also open **Settings** (difficulty Easy / Normal / Hard, large
+text, high contrast, motion effects, cinematic effects, mute, blink-to-throw; kept in the browser),
+the illustrated **Manual**, and from the title **Chapters** (each chapter opens after you clear the one
+before it; the web demo and sample runs open all three). Normal difficulty is the game as tuned; Easy
+and Hard only scale the heartbeat rings, guard hearing and sight, and how fast Shadow charges. Under
+the pulse strip, three lights show whether pulse, breathing and blink readings are arriving, with how
+far a guard can hear your heartbeat right now.
 
 Direction follows your input immediately, with a short acceleration and a quicker stop on release.
 In open space, acceleration and braking cover the same distance across frame rates.
