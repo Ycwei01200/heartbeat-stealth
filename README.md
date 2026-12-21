@@ -37,7 +37,8 @@ phone connection, so the title screen offers the sample run straight away (press
 1. Press **T** on the title screen for the sample pulse.
 2. Stand still in the shade and watch Shadow charge; hold **P** to fake panic and watch the rings grow
    and the nearest guard turn toward you.
-3. Hold **Q** and throw a pebble at a brazier: the fire goes out and the spot becomes shade.
+3. Hold **Q** and throw a pebble at a brazier: the fire goes out and the spot becomes shade. Press
+   **B** to throw one the way a double blink at the laptop camera does.
 4. Hold **C** next to a patrol to hold your breath, then hear the gasp.
 5. Grab the core, survive the alarm, reach the exit. On the results screen press **L** to save the
    run's numbers (pulse rise at the alarm, time back to baseline, breathing).
@@ -88,6 +89,14 @@ the clack pulls patrols within earshot over to look, even off an investigation, 
 Throw it at a burning brazier and the fire goes out for 20 seconds: the pool around it becomes shade until the
 fire relights or a patrol walks past with his lantern. Standing in firelight makes you easier to spot.
 
+**Blink twice to throw.** With the laptop camera, a quick double blink (two blinks within 0.7 s) throws a
+pebble straight ahead, the same throw as releasing **Q**, so your hands stay on the movement keys and your
+eyes on the guard. The SDK's blink detection (`MetricType.BLINKING`) is requested alongside pulse and
+breathing. One ordinary blink does nothing, since everyone blinks 15 to 20 times a minute; after a throw,
+blinks are ignored for 1.5 s; and blinks that reach the game more than 1.5 s later than usual (a backlog after
+the camera or Wi-Fi stalled) are dropped. Add `?blink=off` to the page address to turn it off, or
+`?blinkgap=900` to allow a slower double blink. In a sample run, press **B** to act out a double blink.
+
 Hold **C** to hold your breath: for up to 3 seconds your heartbeat rings shrink to about a third, then you gasp
 and they grow for a moment. It changes the noise, not your measured pulse, so timing it is the skill.
 
@@ -135,6 +144,9 @@ The SDK only sends readings once it sees you **down to mid-chest**, not just you
 about 1 m or tilt the screen back, with light in front of you. Until then the window repeats the
 SDK's hint every 10 s. The helper sends pulse and breathing rate by default; slow breathing (12 breaths a minute or fewer)
 charges Shadow faster in the game. `BREATHING=0 npm start` asks the SDK for pulse only.
+It also asks for blinks (blink twice to throw a pebble); `BLINK=0 npm start` leaves them out, and
+`BLINK_LOG=1 npm start` prints each blink the SDK reports, to check detection before playing.
+The phone app does not send blinks yet.
 
 ### 1b. Phone app (camera on a stand, away from the screen)
 
@@ -181,8 +193,8 @@ lamps, sit fairly still. The first pulse value takes about 12 seconds.
 `WASD` moves relative to your view · click the game, then move the **mouse** to orbit and look up or down ·
 `←` / `→` turn the view with the keyboard · scroll to adjust the third-person camera distance ·
 `V` toggles overhead view ·
-`Shift` sneak · `Space` vanish · `F` pulse attack · hold `Q` to aim a pebble, release to throw · hold `C` to hold your breath · `1`–`3` choose tarot · `G` cinematic effects on/off · `N` mute · `Esc` or `H` pause during a mission.
-Sample run only: hold `P` to act out panic.
+`Shift` sneak · `Space` vanish · `F` pulse attack · hold `Q` to aim a pebble, release to throw (or blink twice at the laptop camera) · hold `C` to hold your breath · `1`–`3` choose tarot · `G` cinematic effects on/off · `N` mute · `Esc` or `H` pause during a mission.
+Sample run only: hold `P` to act out panic, `B` to act out a double blink.
 
 Direction follows your input immediately, with a short acceleration and a quicker stop on release.
 In open space, acceleration and braking cover the same distance across frame rates.
@@ -228,7 +240,7 @@ Tests: `cd game && npm test`.
   laptop helper the webcam light is on and the terminal window shows its status; in the optional
   phone app the camera preview is always visible.
 - The SDK turns camera frames into numbers. The game only receives those numbers (pulse, SDK
-  confidence, breathing rate, framing hint). The laptop helper sends them to the game on the same
+  confidence, breathing rate, blink times, framing hint). The laptop helper sends them to the game on the same
   computer; the phone app processes frames **on the phone** and sends only to the laptop address you
   type in.
 - The game server keeps readings in memory for the current session only and writes nothing to disk.

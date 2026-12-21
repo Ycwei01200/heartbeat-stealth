@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import net from "node:net";
 import { fileURLToPath } from "node:url";
+import { WebSocket } from "ws";
 
 const SERVER = fileURLToPath(new URL("../server.js", import.meta.url));
 const PORT = 18000 + Math.floor(Math.random() * 1000);
@@ -58,4 +59,21 @@ test("a malformed or oversized WebSocket frame does not take the server down", a
   assert.ok([400, 403, 404].includes(traversal.status), "files outside public/ are never served");
   const badSignal = await fetch(`http://127.0.0.1:${PORT}/api/signal`, { method: "POST", body: "{not json" });
   assert.equal(badSignal.status, 400);
+});
+
+test("a blink from the camera is checked and forwarded to the game over the WebSocket", async (t) => {
+  await startServer(t);
+  const socket = new WebSocket(`ws://127.0.0.1:${PORT}/ws`);
+  t.after(() => socket.close());
+  await new Promise((resolve, reject) => socket.once("open", resolve).once("error", reject));
+  const received = [];
+  socket.on("message", (data) => received.push(JSON.parse(data)));
+  const post = (body) => fetch(`http://127.0.0.1:${PORT}/api/signal`, { method: "POST", body: JSON.stringify(body) });
+  assert.equal((await post({ type: "blink", t: 1766300000033000, source: "laptop" })).status, 204);
+  assert.equal((await post({ type: "blink", t: "<script>" })).status, 204, "a bad timestamp is replaced, not trusted");
+  assert.equal((await post({ type: "wink" })).status, 400, "unknown message types are still refused");
+  await wait(200);
+  assert.equal(received.length, 2);
+  assert.deepEqual({ ...received[0], receivedAt: 0 }, { type: "blink", t: 1766300000033000, source: "laptop", receivedAt: 0 });
+  assert.deepEqual({ ...received[1], receivedAt: 0 }, { type: "blink", t: 0, source: "phone", receivedAt: 0 });
 });

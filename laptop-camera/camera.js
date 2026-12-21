@@ -1,15 +1,17 @@
 // Heartbeat Stealth: laptop webcam sensor.
 //
 // Runs the Presage SmartSpectra SDK (Node.js) on the laptop's own camera and sends each new
-// pulse value, breathing rate and the SDK's framing hint to the game server, on exactly the
-// same HTTP path the Android phone app uses. Only numbers leave this process; camera frames
-// stay inside the SDK on this laptop and are never saved.
+// pulse value, breathing rate, each detected blink and the SDK's framing hint to the game
+// server, on exactly the same HTTP path the Android phone app uses. Only numbers leave this
+// process; camera frames stay inside the SDK on this laptop and are never saved.
 //
 //   cd laptop-camera && npm install && npm start
 //
 // The API key is read from SMARTSPECTRA_API_KEY, or from presage.apiKey in
 // phone-app/local.properties (git-ignored), so the same key works for both sensors.
 // SERVER=http://127.0.0.1:8787 is the default game server address.
+// BLINK=0 stops asking the SDK for blinks (a double blink throws a pebble in the game).
+// BLINK_LOG=1 prints every blink the SDK reports, to check detection before playing.
 
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -19,10 +21,12 @@ import {
   CameraSelection,
   ValidationCode,
   ProcessingStatus,
+  MetricType,
   breathingMetrics,
   cardioMetrics,
   decodeMetrics,
 } from "@smartspectra/node-sdk";
+import { createBlinkReader, readBlinks } from "./blinks.js";
 
 const SERVER = process.env.SERVER || "http://127.0.0.1:8787";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -78,17 +82,26 @@ const HINTS = {
   [ValidationCode.kFaceNotForward]: "Look towards the screen",
 };
 
+const BLINK = process.env.BLINK !== "0";
+const BLINK_LOG = process.env.BLINK_LOG === "1";
+
 const sdk = new SmartSpectraSDK({
   apiKey: key,
   // Pulse and breathing by default (slow breathing charges Shadow faster in the game).
   // BREATHING=0 asks for pulse only. Either way the SDK waits until it sees you down to mid-chest.
-  requestedMetrics: process.env.BREATHING === "0" ? [...cardioMetrics] : [...cardioMetrics, ...breathingMetrics],
+  // Blinking (MetricType.BLINKING, from the SDK's face bundle) is added unless BLINK=0.
+  requestedMetrics: [
+    ...cardioMetrics,
+    ...(process.env.BREATHING === "0" ? [] : breathingMetrics),
+    ...(BLINK ? [MetricType.BLINKING] : []),
+  ],
   enableTelemetry: false,
 });
 
 let status = "STARTING";
 let lastPulseTs = 0;
 let lastBreathTs = 0;
+const blinkReader = createBlinkReader();
 let lastHint = "";
 
 sdk.on("processingStatus", (s) => {
@@ -121,6 +134,11 @@ sdk.on("metrics", (buf) => {
       process.stdout.write(`\rpulse ${s.value.toFixed(1)} bpm  (SDK confidence ${(s.confidence ?? 0).toFixed(2)})   `);
       send({ type: "pulse", bpm: s.value, confidence: s.confidence ?? null, t: lastPulseTs });
     }
+  }
+  // A blink is reported once, when it starts; the game pairs two into a deliberate throw.
+  for (const t of readBlinks(blinkReader, m?.face?.blinking)) {
+    if (BLINK_LOG) console.log(`\nblink at ${t} µs`);
+    send({ type: "blink", t });
   }
   for (const s of m?.breathing?.rate ?? []) {
     if (ts(s) > lastBreathTs && s.value > 0) {

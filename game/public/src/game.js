@@ -31,6 +31,7 @@ import { GRADES, PostFx, postSettings, TITLE_GRADE } from "./post.js";
 import { Ambient } from "./ambient.js";
 import { Breath } from "./breath.js";
 import { buildReport, reportSentences } from "./report.js";
+import { BlinkGesture, blinkOptions } from "./blink.js";
 import { aimPoint, throwTarget, FLIGHT_SECONDS, guardsInEarshot, launchPebble, NOISE_RADIUS, PEBBLES_PER_LEVEL, pebblePosition } from "./distraction.js";
 import { advanceBeat, createWave, drawTarot, PULSE_COST, TAROT, WALL_REACH, waveRadius, waveReaches, WAVE_LIFE, WAVE_TRAVEL } from "./heartbeat.js";
 
@@ -204,6 +205,12 @@ const live = new LiveSignal(tracker);
 let mock = null;
 let signal = live;
 
+// A deliberate double blink at the camera throws a pebble, the same throw as releasing Q.
+// ?blink=off in the page address turns it off; ?blinkgap=900 allows a slower double blink.
+const BLINK = blinkOptions(typeof location !== "undefined" ? location.search : "");
+const blinkGesture = new BlinkGesture({ maxGapMs: BLINK.maxGapMs });
+live.onBlink((m) => onBlinkSignal(m, live));
+
 let level = new Level(0);
 
 const state = {
@@ -301,18 +308,30 @@ function throwAngle() {
 function throwPebble() {
   if (state.pebbles <= 0) {
     fx.float("NO PEBBLES LEFT", W / 2, H - 160, "#c9bfa8");
-    return;
+    return false;
   }
   const p = state.player;
   const to = throwTarget(level, p, throwAngle());
   if (to.reach < 24 && !to.brazier) {
     fx.float("TOO CLOSE TO THE WALL", W / 2, H - 160, "#c9bfa8");
-    return;
+    return false;
   }
   state.pebbles -= 1;
   state.stones.push(launchPebble(p, to));
   sound.throwSwish();
   addEvent("pebble");
+  return true;
+}
+
+/**
+ * One blink from the camera (or the B key in a sample run). Only blinks from the signal in
+ * use, during play, count; a double blink throws straight ahead, where the player faces.
+ */
+function onBlinkSignal(m, from) {
+  if (!BLINK.enabled || from !== signal || state.mode !== "play" || state.controlsOpen) return;
+  if (!blinkGesture.push(Number(m.t), performance.now())) return;
+  state.blinkThrows = (state.blinkThrows || 0) + 1;
+  if (throwPebble()) fx.float("BLINK · PEBBLE THROWN", W / 2, H - 160, "#e4d8bd");
 }
 
 function advancePebbles(dt) {
@@ -502,6 +521,8 @@ function onKey(k) {
     }
   } else if (state.mode === "play" && k === "k" && tutorial.active) {
     tutorial.skip();
+  } else if (state.mode === "play" && k === "b" && isSample()) {
+    mock.doubleBlink(performance.now());
   } else if (state.mode === "play" && k === "f" && state.charge >= pulseCost()) {
     state.pulseQueued = true;
   } else if (state.mode === "win" && k === "l") {
@@ -514,7 +535,10 @@ function onKey(k) {
 
 /** Switch between the phone's live pulse and the simulated sample pulse. */
 function useSample(on) {
-  if (on && !mock) mock = new MockSignal(tracker);
+  if (on && !mock) {
+    mock = new MockSignal(tracker);
+    mock.onBlink((m) => onBlinkSignal(m, mock));
+  }
   const next = on ? mock : live;
   if (next === signal) return;
   signal = next;
@@ -579,6 +603,8 @@ function syncMenu() {
 function setMode(mode) {
   if (mode !== "play") releasePointer();
   if (mode !== "play") mock?.setTension(0);
+  // Blinks made before play (calibration, the intro card) never pair with one made during it.
+  if (mode === "play" && state.mode !== "play") blinkGesture.pendingUs = null;
   state.mode = mode;
   state.modeTime = 0;
   if (state.controlsOpen) pauseMenu?.close();
@@ -2325,7 +2351,10 @@ function drawPebbleCount(x, y) {
     ctx.stroke();
   }
   ctx.restore();
-  text(state.pebbles ? "hold Q to aim · release to throw" : "no pebbles left", x + PEBBLES_PER_LEVEL * 16 + 6, y,
+  // Same length as the plain hint, so it fits above the nerves panel.
+  const throwHint = !BLINK.enabled ? "hold Q to aim · release to throw" : isSample() ? "hold Q to throw · B = blink twice" :
+    live.blinksArriving() ? "hold Q to throw · or blink twice" : "hold Q to aim · release to throw";
+  text(state.pebbles ? throwHint : "no pebbles left", x + PEBBLES_PER_LEVEL * 16 + 6, y,
     { size: 11, color: state.pebbles ? "#c9bfa8" : "#7d7565" });
 }
 
@@ -3028,6 +3057,8 @@ window.__hb = {
   report: runReport,
   press: onKey,
   release: onKeyUp,
+  blink: (m) => onBlinkSignal(m, signal),
+  blinkGesture,
   loadLevel,
   step(seconds, dt = 1 / 30) {
     // Simulated time moves with the steps, so readings and timers advance together.
