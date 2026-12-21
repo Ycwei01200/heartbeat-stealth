@@ -3459,7 +3459,7 @@ function drawWin() {
     baseline: tracker.calibratedBaseline,
     startMs: state.runStartMs,
     endMs: state.runEndMs,
-    events: state.events.filter((e) => e.label !== "heard"),
+    events: chartEvents(),
   });
   drawGuardReport(836, 290, W - 80 - 836 - 12, 376);
   const pulseSource = isSample() ? "simulated sample pulse" : "live camera pulse";
@@ -3467,6 +3467,12 @@ function drawWin() {
   keyLine([{ key: "ENTER" }, { text: "PLAY AGAIN" }, { text: "   " }, { key: "L" }, { text: "SAVE RUN REPORT" },
     { text: "   " }, { key: "C" }, { text: "SAVE MEMORY CARD" }], W / 2, 744);
   ctx.restore();
+}
+
+/** Chart markers: guard hearings and practice warnings are in the guard report beside it, so a
+ * long practice run does not bury the chart's top edge in labels. */
+function chartEvents() {
+  return state.events.filter((e) => e.label !== "heard" && e.label !== "warned");
 }
 
 /**
@@ -3521,7 +3527,7 @@ function memoryCardCanvas() {
       baseline: tracker.calibratedBaseline,
       startMs: state.runStartMs,
       endMs: state.runEndMs,
-      events: state.events.filter((e) => e.label !== "heard"),
+      events: chartEvents(),
     },
   });
   return card;

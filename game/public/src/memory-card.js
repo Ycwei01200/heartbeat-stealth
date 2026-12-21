@@ -18,9 +18,9 @@ const RANK_COLORS = { S: "#fde68a", A: "#5eead4", B: "#93c5fd", C: "#fdba74", D:
 /** The one-line guard summary shown on the card and the results screen. */
 export function guardSummaryText(report = []) {
   const s = guardSummary(report);
-  const parts = [`Heard your heart ${s.heartbeat}×`, `voice ${s.voice}×`, `spotted ${s.spotted}×`];
-  if (s.doors) parts.push(`doors sealed ${s.doors}×`);
-  if (s.practice) parts.push(`practice ${s.practice}×`);
+  const parts = [`Heard: heart ${s.heartbeat}×, voice ${s.voice}×`, `Spotted ${s.spotted}×`];
+  if (s.doors) parts.push(`Doors ${s.doors}×`);
+  if (s.practice) parts.push(`Practice ${s.practice}×`);
   return parts.join(" · ");
 }
 

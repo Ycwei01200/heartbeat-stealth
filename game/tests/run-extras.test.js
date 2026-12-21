@@ -135,7 +135,7 @@ test("the run report lists each time a guard heard or saw you, with the numbers"
   assert.equal(doors.practice, true);
   assert.equal(guardLine(doors), "24 s · Temple Treasury · practice: the doors sealed · 100 bpm (+20)");
   assert.deepEqual(guardSummary(live.guardReport), { heartbeat: 1, voice: 1, spotted: 1, doors: 0, practice: 1 });
-  assert.equal(guardSummaryText(live.guardReport), "Heard your heart 1× · voice 1× · spotted 1× · practice 1×");
+  assert.equal(guardSummaryText(live.guardReport), "Heard: heart 1×, voice 1× · Spotted 1× · Practice 1×");
   assert.ok(reportSentences(live).includes(`Guard report: ${guardLine(heart)}.`));
 
   const sample = buildReport({ ...RUN, source: "Sample pulse" });
