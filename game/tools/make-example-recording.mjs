@@ -4,7 +4,8 @@
 // It starts the real game server with --record --synthetic, runs the real game headless (no
 // canvas output) connected to it, plays chapter III in practice mode along a fixed route, and
 // pretends to be the laptop camera: a made-up pulse that rises with the alarm and with being
-// seen, made-up SDK confidence, breathing, a double blink, two moments of talking and one
+// seen, made-up SDK confidence, breathing, head movement (body controls: a still stretch vanishes
+// Iona), a double blink, two moments of talking and one
 // 11-second dropout. None of it is a person's heart. Replace the file with a real recording
 // (game/recordings/*.jsonl) once you have one.
 //
@@ -62,6 +63,11 @@ const ticker = setInterval(() => hb.step(1 / 30), 1000 / 30);
 let bpm = 74;
 let tSec = 0;
 let dropout = false; // the script turns this on for one stretch: no pulse, a "hold still" hint
+let headStill = false; // the script holds the pretend head still for a while
+const head = setInterval(() => {
+  const motion = headStill ? 0.02 + rand() * 0.03 : 0.25 + rand() * 0.35;
+  post({ type: "head", motion: Math.round(motion * 1000) / 1000, fps: 14 + Math.round(rand() * 2), t: Math.round((Date.now() - 120 - rand() * 60) * 1000) });
+}, 100);
 const camera = setInterval(async () => {
   tSec = (Date.now() - started) / 1000;
   const s = hb.state;
@@ -89,12 +95,17 @@ const until = async (test, ms = 60000) => {
 };
 
 await until(() => hb.state.mode === "title" && hb.tracker.smoothed != null, 15000);
+headStill = true; // sitting still for calibration, which sets the personal still line
 hb.startChapter(2, { practice: true }); // chapter III, practice: being seen only warns
 await until(() => hb.state.mode === "intro", 40000);
+headStill = false;
 hb.press("enter");
 await wait(500);
-hb.press("v"); // overhead view, so the route is in map directions
-await wait(10000); // stand still in the dark for a while: a calm stretch
+hb.updateSettings({ view: "overhead", controls: "body" }); // map directions; vanish by keeping still
+headStill = true; // keep the head still: Iona vanishes after a second
+await wait(4000);
+headStill = false; // move again: she reappears
+await wait(6000); // a calm stretch
 // A double blink (throws a pebble) and talking twice, like a player would.
 const t0 = Date.now() * 1000;
 post({ type: "blink", t: t0 });
@@ -111,6 +122,7 @@ for (const [key, secs] of [["d", 5.36], ["s", 2.02], ["d", 2.02], ["s", 1.8], ["
 const won = await until(() => hb.state.mode === "win", 30000);
 await wait(2000);
 clearInterval(camera);
+clearInterval(head);
 clearInterval(ticker);
 server.kill("SIGINT");
 await wait(800);

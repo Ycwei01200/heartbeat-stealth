@@ -11,10 +11,11 @@ export const MANUAL_PAGES = [
     image: "assets/manual/move.webp",
     alt: "Iona in the Peristyle Garden from the chase camera, with the Walk training card at the bottom.",
     sample: true,
-    keys: [["W A S D", "move, relative to the camera"], ["Mouse / ← →", "turn the camera (click the view first)"], ["V", "switch to the overhead map view"]],
+    keys: [["W A S D", "move, relative to the camera"], ["Mouse / ← →", "turn the camera (click the view first)"], ["Settings", "switch to the overhead map view"]],
     body: [
       "You play Iona, a thief in a Roman villa at night. Each chapter has the same three steps: steal the CORE, survive the alarm, reach the EXIT.",
       "Follow the CORE and EXIT markers on screen. The small map in the top right shows the rooms around you.",
+      "The screen shows a hint only when the moment calls for it, like a patrol close by or a brazier in reach. Everything else (view, sound, effects) is in Settings.",
     ],
   },
   {
@@ -48,10 +49,11 @@ export const MANUAL_PAGES = [
     image: "assets/manual/vanish.webp",
     alt: "The view drained to a cold blue-grey while Iona is vanished, with VANISHED in the panel at the bottom right.",
     sample: true,
-    keys: [["SPACE", "hold to vanish"]],
+    keys: [["SPACE", "hold to vanish"], ["Head still", "body controls: keep still for a second to vanish"], ["E", "sample run only: acts out a still head"]],
     body: [
       "While your pulse is calm, the SHADOW bar in the bottom right fills. Dark arches and doused braziers fill it faster, and slow breathing adds a bonus.",
       "Hold SPACE to vanish: guards cannot see you and your heart sends no rings. If your pulse climbs into PANIC your hands shake and you cannot vanish.",
+      "With body controls (Settings, laptop camera), keep your head still for about a second instead. You can still walk; turn your head or run out of SHADOW and you reappear.",
     ],
   },
   {
@@ -72,7 +74,7 @@ export const MANUAL_PAGES = [
     image: "assets/manual/pebbles.webp",
     alt: "Two guards marked PEBBLE? turning toward where a thrown pebble landed, with the 2 GUARDS LURED message.",
     sample: true,
-    keys: [["Q", "hold to aim, release to throw (3 per chapter)"], ["Blink twice", "with the laptop camera, throws straight ahead"], ["B", "sample run only: acts out a double blink"]],
+    keys: [["Click", "throw where you look (3 per chapter); Q also works"], ["Blink twice", "with the laptop camera, throws straight ahead"], ["B", "sample run only: acts out a double blink"]],
     body: [
       "A pebble clacks where it lands and pulls nearby guards away to look, even off an investigation.",
       "Hit a brazier to douse it: its firelight, where watchers spot you sooner, becomes a pool of shade for a while. A guard walking past relights it.",

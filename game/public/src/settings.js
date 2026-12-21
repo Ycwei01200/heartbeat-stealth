@@ -22,6 +22,11 @@ export const DIFFICULTIES = {
 };
 
 export const MOTION_CHOICES = ["system", "reduce", "full"];
+export const VIEW_CHOICES = ["third", "overhead"]; // chase camera behind Iona, or the map from above
+// How you vanish: "body" = keep your head still in front of the laptop camera (SPACE still works),
+// "keyboard" = hold SPACE. "auto" uses body only while a live camera is sending head movement,
+// so the web demo and the sample run start on the keyboard.
+export const CONTROL_CHOICES = ["auto", "body", "keyboard"];
 
 export const DEFAULT_SETTINGS = Object.freeze({
   difficulty: "normal",
@@ -31,6 +36,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   blink: true, // double blink at the camera throws a pebble
   talk: true, // talking in front of the camera sends a loud voice ring
   muted: false,
+  view: "third",
+  controls: "auto",
 });
 
 function read(storage, key) {
@@ -56,6 +63,8 @@ export function normalizeSettings(raw) {
   if (!raw || typeof raw !== "object") return s;
   if (Object.hasOwn(DIFFICULTIES, raw.difficulty)) s.difficulty = raw.difficulty;
   if (MOTION_CHOICES.includes(raw.motion)) s.motion = raw.motion;
+  if (VIEW_CHOICES.includes(raw.view)) s.view = raw.view;
+  if (CONTROL_CHOICES.includes(raw.controls)) s.controls = raw.controls;
   for (const key of ["largeText", "highContrast", "blink", "talk", "muted"]) {
     if (typeof raw[key] === "boolean") s[key] = raw[key];
   }

@@ -11,7 +11,7 @@ export const TUTORIAL_KEY = "heartbeat-stealth.tutorialDone";
 export const TUTORIAL_STEPS = [
   { id: "move", title: "Walk", detail: "Press W A S D to move Iona.", keys: ["W", "A", "S", "D"],
     measure: (f) => f.moved, need: 80 },
-  { id: "look", title: "Look around", detail: "Click the game, then move the mouse. The arrow keys work too.", keys: ["MOUSE", "← →"],
+  { id: "look", title: "Look around", detail: "Click the game, then move the mouse. After that, a click throws a pebble.", keys: ["MOUSE"],
     measure: (f) => Math.abs(f.turned), need: 0.8, timeout: 20 },
   { id: "ring", title: "Your heartbeat is noise", detail: "Each beat sends out a ring. Faster pulse, bigger ring. Guards it touches come looking.",
     measure: (f) => (f.beat ? 1 : 0), need: 4, timeout: 9 },

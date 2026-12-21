@@ -171,7 +171,7 @@ test("a queued attack plays on the wave's beat, renders a stunned guard, and lea
   assert.ok(profile[0].src.endsWith("/assets/iona-walk-front.webp"), "the chase renderer shows the new profile");
   assert.equal(profile[1], 0, "standing uses the idle column");
   assert.equal(profile[2], profile[4], "right-facing profile uses the second row");
-  press("v");
+  browser.__hb.updateSettings({ view: "overhead" }); // the view is a setting now, not a key
   assert.equal(state.perspective, "overhead");
   Object.assign(state.player, { facingAngle: Math.PI / 2, facingTarget: Math.PI / 2 });
   step(0.02);

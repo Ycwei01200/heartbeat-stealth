@@ -133,15 +133,15 @@ test("in the game: talking, the guard report, the camera check and the memory ca
   assert.equal(hb.state.pings.filter((w) => w.voice).length, 0, "no voice ring while paused");
   hb.press("h");
 
-  // The HUD's key hints are drawn at 14 px (17 px with large text), not 11.
+  // The HUD's hints are drawn at 14 px (17 px with large text), not 11.
   fontLog.length = 0;
   hb.step(0.05);
-  const hint = fontLog.find(([str]) => str === "hold C to hold your breath");
-  assert.ok(hint && /\b14px/.test(hint[1]), `breath hint font ${hint?.[1]}`);
+  const hint = fontLog.find(([str]) => /pebbles?$/.test(str));
+  assert.ok(hint && /\b14px/.test(hint[1]), `pebble count font ${hint?.[1]}`);
   hb.updateSettings({ largeText: true });
   fontLog.length = 0;
   hb.step(0.05);
-  assert.ok(/\b17px/.test(fontLog.find(([str]) => str === "hold C to hold your breath")?.[1]), "large text enlarges it");
+  assert.ok(/\b17px/.test(fontLog.find(([str]) => /pebbles?$/.test(str))?.[1]), "large text enlarges it");
   hb.updateSettings({ largeText: false });
   // Caught: guard A turns to face the player close by in the open and the meter is full.
   g.x = p.x + Math.cos(angle) * 50;

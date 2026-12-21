@@ -14,6 +14,8 @@
 // BLINK_LOG=1 prints every blink the SDK reports, to check detection before playing.
 // TALK=0 stops asking the SDK for talking (speaking sends a loud voice ring in the game).
 // TALK_LOG=1 prints each talk message sent, to check detection before playing.
+// HEAD=0 stops asking for face landmarks (body controls: keep your head still to vanish).
+// HEAD_LOG=1 prints head movement and how many landmark frames a second arrive.
 
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -29,6 +31,7 @@ import {
   decodeMetrics,
 } from "@smartspectra/node-sdk";
 import { createBlinkReader, createTalkReader, readBlinks, readTalk } from "./blinks.js";
+import { createHeadReader, readHead } from "./head.js";
 
 const SERVER = process.env.SERVER || "http://127.0.0.1:8787";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -88,6 +91,8 @@ const BLINK = process.env.BLINK !== "0";
 const BLINK_LOG = process.env.BLINK_LOG === "1";
 const TALK = process.env.TALK !== "0";
 const TALK_LOG = process.env.TALK_LOG === "1";
+const HEAD = process.env.HEAD !== "0";
+const HEAD_LOG = process.env.HEAD_LOG === "1";
 
 const sdk = new SmartSpectraSDK({
   apiKey: key,
@@ -100,6 +105,8 @@ const sdk = new SmartSpectraSDK({
     ...(process.env.BREATHING === "0" ? [] : breathingMetrics),
     ...(BLINK ? [MetricType.BLINKING] : []),
     ...(TALK ? [MetricType.TALKING] : []),
+    // Face landmarks for body controls; only one movement number per message leaves this process.
+    ...(HEAD ? [MetricType.FACE_LANDMARKS] : []),
   ],
   enableTelemetry: false,
 });
@@ -109,6 +116,7 @@ let lastPulseTs = 0;
 let lastBreathTs = 0;
 const blinkReader = createBlinkReader();
 const talkReader = createTalkReader();
+const headReader = createHeadReader();
 let lastHint = "";
 
 sdk.on("processingStatus", (s) => {
@@ -151,6 +159,11 @@ sdk.on("metrics", (buf) => {
   for (const t of readTalk(talkReader, m?.face?.talking)) {
     if (TALK_LOG) console.log(`\ntalking at ${t} µs`);
     send({ type: "talk", t });
+  }
+  // Head movement, at most ten times a second (worked out here from the landmarks).
+  for (const h of readHead(headReader, m?.face?.landmarks)) {
+    if (HEAD_LOG) console.log(`\nhead motion ${h.motion.toFixed(3)} face widths/s, landmarks ${h.fps} fps`);
+    send({ type: "head", t: h.t, motion: h.motion, fps: h.fps });
   }
   for (const s of m?.breathing?.rate ?? []) {
     if (ts(s) > lastBreathTs && s.value > 0) {

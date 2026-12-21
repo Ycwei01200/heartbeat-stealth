@@ -3,69 +3,69 @@
     "file": "example-session.jsonl",
     "player": "example",
     "synthetic": true,
-    "startedAt": "2026-12-21T08:15:21.286Z",
-    "minutes": 1.5,
+    "startedAt": "2026-12-21T08:36:54.519Z",
+    "minutes": 1.53,
     "latencyMs": {
       "sdkToServer": {
-        "n": 82,
-        "median": 411.7,
-        "p90": 578,
-        "max": 600.1
+        "n": 83,
+        "median": 435.4,
+        "p90": 584,
+        "max": 597.2
       },
       "helperToServer": {
-        "n": 82,
+        "n": 83,
         "median": 2,
-        "p90": 3,
+        "p90": 2,
         "max": 4
       },
       "serverToGame": {
-        "n": 82,
+        "n": 83,
         "median": 0,
         "p90": 1,
-        "max": 3
+        "max": 4
       },
       "gameReaction": {
         "n": 53,
         "median": 355,
-        "p90": 659,
-        "max": 801
+        "p90": 656.8,
+        "max": 766
       },
       "endToEnd": {
         "n": 53,
-        "median": 801.1,
-        "p90": 1123.8,
-        "max": 1324
+        "median": 783,
+        "p90": 1117,
+        "max": 1351.3
       }
     },
     "reliability": {
-      "readings": 82,
-      "perMinute": 54.5,
-      "confidentShare": 0.902,
-      "medianConfidence": 0.85,
+      "readings": 83,
+      "perMinute": 54.3,
+      "confidentShare": 0.843,
+      "medianConfidence": 0.83,
       "medianGapS": 0.95,
       "p95GapS": 0.95,
       "gapsOver3s": 1,
       "dropouts": 1,
-      "longestGapS": 12.4,
+      "longestGapS": 11.4,
       "hints": {
         "Chest not in view: sit back about 1 m, or tilt the screen back, so the camera sees you down to mid-chest": 2,
-        "Hold still for a moment": 12
+        "Hold still for a moment": 11
       },
       "blinks": 2,
       "talk": 2
     },
     "heartRate": {
-      "baseline": 74.7,
-      "averageBpm": 81.5,
-      "highestBpm": 103,
-      "averageDelta": 7.3,
-      "highestDelta": 28.9,
+      "baseline": 73.6,
+      "averageBpm": 83.6,
+      "highestBpm": 105,
+      "averageDelta": 10,
+      "highestDelta": 31.4,
       "alarms": [
         {
-          "atSecond": 54.3,
-          "bpmAtAlarm": 73.7,
-          "peakBpm": 98.9,
-          "rise": 25.2,
+          "atSecond": 54.9,
+          "bpmAtAlarm": 75.2,
+          "peakBpm": 100.9,
+          "rise": 25.7,
           "secondsBackNearBaseline": null
         }
       ]
@@ -76,25 +76,41 @@
         "voice": 2,
         "stun": 0
       },
-      "medianRingM": 2.9,
-      "ringVsDeltaR": 0.98,
-      "heardHeartbeat": 2,
+      "medianRingM": 4.3,
+      "ringVsDeltaR": 0.94,
+      "heardHeartbeat": 1,
       "heardVoice": 0,
-      "averageDeltaWhenHeard": 26.9,
+      "averageDeltaWhenHeard": 19,
       "caught": 0,
-      "practiceWarnings": 11,
+      "practiceWarnings": 10,
       "chaptersCleared": 1
+    },
+    "head": {
+      "messages": 916,
+      "perSecond": 10,
+      "landmarkFps": 15,
+      "sdkToServer": {
+        "n": 916,
+        "median": 152.3,
+        "p90": 175.3,
+        "max": 182.6
+      },
+      "longestGapS": 0.1,
+      "stillLine": 0.075,
+      "medianMotion": 0.367,
+      "vanishByHead": 1,
+      "vanishByKey": 0
     },
     "failure": {
       "pulseLost": 1,
       "lostSeconds": [
-        4.5
+        3.6
       ],
       "recoverySeconds": {
         "n": 1,
-        "median": 21,
-        "p90": 21,
-        "max": 21
+        "median": 19,
+        "p90": 19,
+        "max": 19
       },
       "tenseWhileLost": 1,
       "vanishedWhileLost": 0

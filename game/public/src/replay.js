@@ -42,6 +42,7 @@ export class ReplaySignal {
     this.listeners = [];
     this.blinkListeners = [];
     this.talkListeners = [];
+    this.headListeners = [];
     this.lastBlinkMs = -Infinity;
     this.lastMessageMs = -Infinity;
     this.startMs = null;
@@ -59,6 +60,10 @@ export class ReplaySignal {
 
   onTalk(fn) {
     this.talkListeners.push(fn);
+  }
+
+  onHead(fn) {
+    this.headListeners.push(fn);
   }
 
   blinksArriving(nowMs = performance.now()) {
@@ -102,6 +107,8 @@ export class ReplaySignal {
       this.blinkListeners.forEach((fn) => fn({ type: "blink", t }));
     } else if (msg.type === "talk") {
       this.talkListeners.forEach((fn) => fn({ type: "talk", t }));
+    } else if (msg.type === "head") {
+      this.headListeners.forEach((fn) => fn({ type: "head", motion: msg.motion, fps: msg.fps ?? null, t, atMs: nowMs }));
     } else if (msg.type === "status") {
       this.phoneStatus = msg.status ?? "";
       this.phoneHint = msg.hint ?? "";
