@@ -112,7 +112,8 @@ export function drawMemoryCard(ctx, d) {
   });
 
   // Footer: where the pulse came from, and the usual disclaimer.
-  const sim = d.report?.source && /sample/i.test(d.report.source);
+  const source = String(d.report?.source ?? "");
+  const sim = /sample|synthetic/i.test(source);
   const r = d.report ?? {};
   const facts = [
     `baseline ${r.baselineBpm ?? "--"} bpm`,
@@ -121,8 +122,11 @@ export function drawMemoryCard(ctx, d) {
     `${r.durationSeconds ?? "--"} s`,
   ].join(" · ");
   label(ctx, facts, 48, 500, { size: 18, bold: true, color: GOLD_LIGHT, maxWidth: 1100 });
-  label(ctx, sim ? "Simulated sample pulse, not a real player's heart." : "Pulse read from my face by the camera with the Presage SmartSpectra SDK.",
-    48, 532, { size: 15, color: sim ? "#c084fc" : "#5eead4", maxWidth: 1100 });
+  const sourceLine = /synthetic/i.test(source) ? "Synthetic example recording, not a real player's heart."
+    : /sample/i.test(source) ? "Simulated sample pulse, not a real player's heart."
+    : /replay/i.test(source) ? "Replayed from a recorded camera session (Presage SmartSpectra SDK)."
+    : "Pulse read from my face by the camera with the Presage SmartSpectra SDK.";
+  label(ctx, sourceLine, 48, 532, { size: 15, color: sim ? "#c084fc" : "#5eead4", maxWidth: 1100 });
   label(ctx, "For fun and wellness only, not a medical device.", 48, 588, { size: 13, color: DIM });
   ctx.restore();
 }

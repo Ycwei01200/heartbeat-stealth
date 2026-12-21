@@ -2,12 +2,18 @@
 // - Serves the browser game from ./public
 // - Receives live SDK readings from the Android phone (POST /api/signal)
 // - Forwards every reading to the game in the browser over a WebSocket (/ws)
-// Nothing is stored on disk: readings live only in memory while the server runs.
+// Nothing is stored on disk unless you ask for a recording (--record): readings live only in
+// memory while the server runs.
+//
+// Validation tools (see README, "Technical validation"):
+//   node server.js --record [--player A]     also writes this session's numbers to recordings/*.jsonl
+//   node server.js --replay FILE [--speed 2] [--loop]   plays a recording back as if the camera sent it
 
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { readFile } from "node:fs/promises";
+import { openRecording, parseGameMessage, readRecording } from "./session-log.js";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer } from "ws";
 
@@ -25,6 +31,28 @@ const TYPES = {
 };
 
 let lastPhoneContact = 0;
+
+const ARGS = process.argv.slice(2);
+const arg = (name) => {
+  const i = ARGS.indexOf(name);
+  return i >= 0 ? ARGS[i + 1] : undefined;
+};
+const RECORD = ARGS.includes("--record") || process.env.RECORD === "1";
+const recorder = RECORD
+  ? openRecording(process.env.RECORD_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), "recordings"), {
+    player: arg("--player") ?? process.env.PLAYER ?? "",
+    synthetic: ARGS.includes("--synthetic"),
+    note: arg("--note") ?? "",
+  })
+  : null;
+if (recorder) {
+  const stop = async () => {
+    await recorder.close();
+    process.exit(0);
+  };
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+}
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost");
@@ -48,6 +76,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       lastPhoneContact = Date.now();
+      recorder?.write("sensor", lastPhoneContact, msg);
       broadcast({ ...msg, receivedAt: lastPhoneContact });
       res.writeHead(204).end();
     });
@@ -102,21 +131,23 @@ function parseSignal(text) {
   const num = (v, lo, hi) => typeof v === "number" && Number.isFinite(v) && v >= lo && v <= hi;
   // Which sensor sent it: the laptop webcam helper says "laptop"; the phone app sends nothing.
   const source = m.source === "laptop" ? "laptop" : "phone";
+  // When the sensor sent it (its own clock, ms), so recordings can measure the delay on the way.
+  const sentAt = num(m.sentAt, 1e12, 1e14) ? { sentAt: m.sentAt } : {};
   if (m.type === "pulse" && num(m.bpm, 25, 240)) {
-    return { type: "pulse", bpm: m.bpm, confidence: num(m.confidence, 0, 1) ? m.confidence : null, t: Number(m.t) || 0, source };
+    return { type: "pulse", bpm: m.bpm, confidence: num(m.confidence, 0, 1) ? m.confidence : null, t: Number(m.t) || 0, source, ...sentAt };
   }
   if (m.type === "breathing" && num(m.rpm, 2, 60)) {
-    return { type: "breathing", rpm: m.rpm, t: Number(m.t) || 0, source };
+    return { type: "breathing", rpm: m.rpm, t: Number(m.t) || 0, source, ...sentAt };
   }
   // One detected blink, stamped with the SDK's timestamp (µs). The game decides what counts as
   // a deliberate double blink.
   if (m.type === "blink") {
-    return { type: "blink", t: num(m.t, 0, Number.MAX_SAFE_INTEGER) ? m.t : 0, source };
+    return { type: "blink", t: num(m.t, 0, Number.MAX_SAFE_INTEGER) ? m.t : 0, source, ...sentAt };
   }
   // The camera saw the player talking (sent when it starts, then about once a second while it
   // lasts), stamped with the SDK's timestamp (µs). The game turns it into a loud voice ring.
   if (m.type === "talk") {
-    return { type: "talk", t: num(m.t, 0, Number.MAX_SAFE_INTEGER) ? m.t : 0, source };
+    return { type: "talk", t: num(m.t, 0, Number.MAX_SAFE_INTEGER) ? m.t : 0, source, ...sentAt };
   }
   if (m.type === "status") {
     return { type: "status", status: String(m.status || "").slice(0, 40), hint: String(m.hint || "").slice(0, 120), source };
@@ -129,6 +160,13 @@ function parseSignal(text) {
 const wss = new WebSocketServer({ server, path: "/ws", maxPayload: 1024 });
 wss.on("connection", (socket) => {
   socket.on("error", () => socket.terminate());
+  // The game reports what it did with each reading (rings, guards hearing you, Shadow…). Only
+  // kept while recording; otherwise ignored.
+  socket.on("message", (data) => {
+    if (!recorder) return;
+    const msg = parseGameMessage(String(data));
+    if (msg) recorder.write("game", Date.now(), msg);
+  });
 });
 wss.on("error", (err) => console.error("WebSocket server error:", err.message));
 // A broken HTTP request (bad headers, a dropped socket) closes that connection, not the server.
@@ -140,6 +178,9 @@ function broadcast(msg) {
 
 server.listen(PORT, "0.0.0.0", () => {
   console.log(`\nHeartbeat Stealth is running.`);
+  if (recorder) console.log(`  Recording this session's numbers (no images) to ${recorder.file}. Ctrl+C to stop.`);
+  const replayFile = arg("--replay");
+  if (replayFile) startReplay(replayFile, { speed: Number(arg("--speed")) || 1, loop: ARGS.includes("--loop") });
   console.log(`  Game (open on this laptop):  http://localhost:${PORT}`);
   console.log(`  Phone over USB:  run  adb reverse tcp:${PORT} tcp:${PORT}  and keep http://127.0.0.1:${PORT} in the phone app`);
   for (const ip of lanAddresses()) console.log(`  Phone over Wi-Fi: type  http://${ip}:${PORT}  in the phone app`);
@@ -151,4 +192,35 @@ function lanAddresses() {
     .flat()
     .filter((a) => a && a.family === "IPv4" && !a.internal)
     .map((a) => a.address);
+}
+
+/**
+ * Plays a recording's camera readings back through the WebSocket with their original timing, as
+ * if the camera were sending them now. Every replayed message carries replay: true (and the
+ * recording's synthetic flag) so the game labels it as a replay, never as a live camera.
+ */
+function startReplay(file, { speed = 1, loop = false } = {}) {
+  const { meta, lines } = readRecording(file);
+  const sensor = lines.filter((l) => l.kind === "sensor").sort((a, b) => a.at - b.at);
+  if (!sensor.length) {
+    console.error(`Nothing to replay in ${file}`);
+    return;
+  }
+  console.log(`  Replaying ${sensor.length} camera readings from ${file}${meta.synthetic ? " (synthetic example)" : ""}${loop ? ", looping" : ""}.`);
+  const play = () => {
+    const first = sensor[0].at;
+    const startedAt = Date.now();
+    const shiftMs = startedAt - first;
+    sensor.forEach((line, i) => {
+      setTimeout(() => {
+        const msg = { ...line.msg, replay: true, synthetic: Boolean(meta.synthetic) };
+        if (Number.isFinite(msg.t) && msg.t > 0) msg.t += shiftMs * 1000; // keep SDK times in step with now
+        if (Number.isFinite(msg.sentAt)) msg.sentAt += shiftMs;
+        lastPhoneContact = Date.now();
+        broadcast({ ...msg, receivedAt: lastPhoneContact });
+        if (i === sensor.length - 1 && loop) setTimeout(play, 2000);
+      }, (line.at - first) / speed);
+    });
+  };
+  play();
 }

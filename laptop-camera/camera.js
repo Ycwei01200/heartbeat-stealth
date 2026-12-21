@@ -56,7 +56,7 @@ async function send(body) {
     await fetch(`${SERVER}/api/signal`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...body, source: "laptop" }),
+      body: JSON.stringify({ ...body, source: "laptop", sentAt: Date.now() }),
     });
     serverWarned = false;
   } catch {

@@ -263,6 +263,36 @@ front of the camera there are two clearly labelled development tools:
 
 Tests: `cd game && npm test`.
 
+## Technical validation
+
+Three tools turn real play into numbers for a write-up. They record numbers only, never images.
+
+1. **Record a session.** Start the game server with `npm run record -- --player A` (in `game/`)
+   instead of `npm start`, start the laptop camera helper as usual, and play. The server writes
+   `game/recordings/session-<time>-A.jsonl`: every reading the camera sent (pulse, SDK confidence,
+   breathing, blinks, talking, framing hints, the SDK timestamp and when the helper sent it) and
+   what the game did with it (when it applied each reading, every ring and its size, guards hearing
+   or seeing you, Shadow, pulse lost and back). `Ctrl+C` closes the file. `game/recordings/` is
+   git-ignored, so recordings stay on that computer unless you copy one out.
+2. **Analyse.** `npm run analyze` reads every recording in `game/recordings/` (or the files you
+   name) and writes `game/recordings/analysis/report.md` with SVG charts. The report's sections are
+   Signal latency (SDK frame → server → game → next ring), Signal reliability (readings per minute,
+   share with SDK confidence ≥ 0.4, gaps and dropouts, the SDK's framing hints), Heart rate
+   response (baseline, rise at the alarm, time back), Detection triggers (ring size against BPM
+   above baseline, guards hearing your heart or voice), Player testing (one row per player) and
+   Failure handling (pulse lost, recovery, whether the game kept you tense meanwhile).
+3. **Replay.** `npm run replay -- recordings/<file>.jsonl` plays a recording's camera readings back
+   with their real timing, as if the camera were sending them (`--speed 2`, `--loop`). In the
+   browser, **Replay a session** (or `R`) on the title screen plays
+   `game/public/recordings/example-session.jsonl` with no server. The game always labels a replay
+   as **REPLAY** (and "synthetic example recording" when the file says so), never as a live camera.
+
+The example recording in the repository is **synthetic**: `tools/make-example-recording.mjs` made it
+by playing the real game headless against a pretend camera (a made-up pulse, confidence, one 11 s
+dropout). It is there so the replay and the report have something to show; replace it with a real
+session (copy one recording to `game/public/recordings/example-session.jsonl`).
+`docs/validation/example-synthetic/` holds the report made from it.
+
 ## Consent and data handling
 
 - The game only measures someone who has chosen to sit in front of the camera and start it. With the
@@ -272,8 +302,9 @@ Tests: `cd game && npm test`.
   confidence, breathing rate, blink times, when you are talking, framing hint). The laptop helper sends them to the game on the same
   computer; the phone app processes frames **on the phone** and sends only to the laptop address you
   type in.
-- The game server keeps readings in memory for the current session only and writes nothing to disk.
-  Close the page or stop the server and they are gone.
+- The game server keeps readings in memory for the current session only and writes nothing to disk,
+  unless you start it with `--record` (Technical validation above): then this session's numbers,
+  never images, go to a file in `game/recordings/` on this computer. Delete the file to delete them.
 - The run report is saved only when you press **L** on the results screen, as a file in your own
   downloads folder. Delete that file to delete it.
 - The laptop helper (the main setup) turns the SDK's telemetry off. The optional phone app uses the

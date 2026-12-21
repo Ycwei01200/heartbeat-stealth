@@ -1,0 +1,103 @@
+[
+  {
+    "file": "example-session.jsonl",
+    "player": "example",
+    "synthetic": true,
+    "startedAt": "2026-12-21T08:15:21.286Z",
+    "minutes": 1.5,
+    "latencyMs": {
+      "sdkToServer": {
+        "n": 82,
+        "median": 411.7,
+        "p90": 578,
+        "max": 600.1
+      },
+      "helperToServer": {
+        "n": 82,
+        "median": 2,
+        "p90": 3,
+        "max": 4
+      },
+      "serverToGame": {
+        "n": 82,
+        "median": 0,
+        "p90": 1,
+        "max": 3
+      },
+      "gameReaction": {
+        "n": 53,
+        "median": 355,
+        "p90": 659,
+        "max": 801
+      },
+      "endToEnd": {
+        "n": 53,
+        "median": 801.1,
+        "p90": 1123.8,
+        "max": 1324
+      }
+    },
+    "reliability": {
+      "readings": 82,
+      "perMinute": 54.5,
+      "confidentShare": 0.902,
+      "medianConfidence": 0.85,
+      "medianGapS": 0.95,
+      "p95GapS": 0.95,
+      "gapsOver3s": 1,
+      "dropouts": 1,
+      "longestGapS": 12.4,
+      "hints": {
+        "Chest not in view: sit back about 1 m, or tilt the screen back, so the camera sees you down to mid-chest": 2,
+        "Hold still for a moment": 12
+      },
+      "blinks": 2,
+      "talk": 2
+    },
+    "heartRate": {
+      "baseline": 74.7,
+      "averageBpm": 81.5,
+      "highestBpm": 103,
+      "averageDelta": 7.3,
+      "highestDelta": 28.9,
+      "alarms": [
+        {
+          "atSecond": 54.3,
+          "bpmAtAlarm": 73.7,
+          "peakBpm": 98.9,
+          "rise": 25.2,
+          "secondsBackNearBaseline": null
+        }
+      ]
+    },
+    "detection": {
+      "rings": {
+        "heartbeat": 84,
+        "voice": 2,
+        "stun": 0
+      },
+      "medianRingM": 2.9,
+      "ringVsDeltaR": 0.98,
+      "heardHeartbeat": 2,
+      "heardVoice": 0,
+      "averageDeltaWhenHeard": 26.9,
+      "caught": 0,
+      "practiceWarnings": 11,
+      "chaptersCleared": 1
+    },
+    "failure": {
+      "pulseLost": 1,
+      "lostSeconds": [
+        4.5
+      ],
+      "recoverySeconds": {
+        "n": 1,
+        "median": 21,
+        "p90": 21,
+        "max": 21
+      },
+      "tenseWhileLost": 1,
+      "vanishedWhileLost": 0
+    }
+  }
+]
