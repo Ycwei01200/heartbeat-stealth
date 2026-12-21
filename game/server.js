@@ -90,7 +90,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-/** Accepts only the three message shapes the phone sends, with sane numeric ranges. */
+/** Accepts only the message shapes the sensors send, with sane numeric ranges. */
 function parseSignal(text) {
   let m;
   try {
@@ -107,6 +107,11 @@ function parseSignal(text) {
   }
   if (m.type === "breathing" && num(m.rpm, 2, 60)) {
     return { type: "breathing", rpm: m.rpm, t: Number(m.t) || 0, source };
+  }
+  // One detected blink, stamped with the SDK's timestamp (µs). The game decides what counts as
+  // a deliberate double blink.
+  if (m.type === "blink") {
+    return { type: "blink", t: num(m.t, 0, Number.MAX_SAFE_INTEGER) ? m.t : 0, source };
   }
   if (m.type === "status") {
     return { type: "status", status: String(m.status || "").slice(0, 40), hint: String(m.hint || "").slice(0, 120), source };
