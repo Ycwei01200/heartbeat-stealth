@@ -205,7 +205,15 @@ function lanAddresses() {
  * recording's synthetic flag) so the game labels it as a replay, never as a live camera.
  */
 function startReplay(file, { speed = 1, loop = false } = {}) {
-  const { meta, lines } = readRecording(file);
+  let recording;
+  try {
+    recording = readRecording(file);
+  } catch (err) {
+    // A wrong path should not take the game down: say so and keep serving it.
+    console.error(`  Could not read the recording ${file} (${err.code || err.message}). The game still runs, without the replay.`);
+    return;
+  }
+  const { meta, lines } = recording;
   const sensor = lines.filter((l) => l.kind === "sensor").sort((a, b) => a.at - b.at);
   if (!sensor.length) {
     console.error(`Nothing to replay in ${file}`);

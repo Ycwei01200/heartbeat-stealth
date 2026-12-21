@@ -158,3 +158,14 @@ test("--replay plays a recording back over the WebSocket, marked as a replay", a
   assert.ok(got.every((m) => m.replay === true && m.synthetic === true), "every message says replay (and synthetic for the example)");
   assert.ok(Math.abs(pulses[0].t / 1000 - Date.now()) < 5000, "SDK times are moved to now");
 });
+
+test("--replay with a file that does not exist says so and keeps serving the game", async (t) => {
+  const { port, child } = await startServer(t, ["--replay", path.join(tmpdir(), "no-such-recording.jsonl")]);
+  let errors = "";
+  child.stderr.on("data", (d) => { errors += d; });
+  await wait(300);
+  const res = await fetch(`http://127.0.0.1:${port}/api/health`);
+  assert.equal(res.ok, true, "the server is still up");
+  assert.equal(child.exitCode, null);
+  assert.match(errors, /Could not read the recording/);
+});
