@@ -6,6 +6,9 @@
   "type": "module",
   "scripts": {
     "start": "node server.js",
+    "record": "node server.js --record",
+    "replay": "node server.js --replay",
+    "analyze": "node tools/analyze-sessions.mjs",
     "test": "node --test"
   },
   "engines": {

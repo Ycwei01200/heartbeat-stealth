@@ -34,6 +34,7 @@ import { buildReport, guardLineParts, reportSentences } from "./report.js";
 import { BlinkGesture, blinkOptions } from "./blink.js";
 import { TalkGesture, talkOptions, TALK_REACH } from "./talk.js";
 import { fitCheck } from "./fit-check.js";
+import { EXAMPLE_RECORDING, ReplaySignal, replayReadings } from "./replay.js";
 import { CARD_H, CARD_W, drawMemoryCard, guardSummaryText } from "./memory-card.js";
 import { aimPoint, throwTarget, FLIGHT_SECONDS, guardsInEarshot, launchPebble, NOISE_RADIUS, PEBBLES_PER_LEVEL, pebblePosition } from "./distraction.js";
 import { advanceBeat, createWave, drawTarot, PULSE_COST, ringReach, TAROT, UNITS_PER_METRE, WALL_REACH, waveRadius, waveReaches, WAVE_LIFE, WAVE_TRAVEL } from "./heartbeat.js";
@@ -234,6 +235,33 @@ function talkOn() {
 }
 live.onTalk((m) => onTalkSignal(m, live));
 
+// A recorded session played back in the browser (no server, no camera): see replay.js.
+let replaySignal = null;
+
+// --- Session recording (Technical validation). While the game server records (--record), the
+// game reports what it did with each live reading: when it applied it, the rings it sent, guards
+// hearing or seeing you, Shadow, and pulse lost and back. Numbers only; nothing is sent when
+// playing on the sample pulse or a replay, and the server ignores it unless it is recording.
+let lastApplied = null; // { sdkT, appliedAt } of the newest pulse the tracker kept
+function telemetry(event, data = {}) {
+  if (signal !== live || !live.connected || live.replay) return;
+  live.send({ type: "game", event, gameAt: Date.now(), ...data });
+}
+live.onReading?.((m, kept) => {
+  const appliedAt = Date.now();
+  if (kept) lastApplied = { sdkT: m.t, appliedAt };
+  telemetry("pulse", {
+    sdkT: m.t, sentAt: m.sentAt ?? null, receivedAt: m.receivedAt ?? null, appliedAt, kept,
+    bpm: m.bpm, confidence: m.confidence ?? null, smoothed: tracker.smoothed, baseline: tracker.baseline, mode: state.mode,
+  });
+});
+function ringTelemetry(kind, wave, stress) {
+  telemetry("ring", {
+    kind, radiusM: wave.maxR / UNITS_PER_METRE, stress, bpm: tracker.smoothed, baseline: tracker.baseline,
+    pulseSdkT: lastApplied?.sdkT ?? null, pulseAppliedAt: lastApplied?.appliedAt ?? null, level: state.levelIndex + 1,
+  });
+}
+
 let level = new Level(0);
 
 const state = {
@@ -304,6 +332,12 @@ const pauseMenu = document.querySelector?.("#pause-menu");
 const resultsMenu = document.querySelector?.("#results-menu");
 // Title screen: play straight away on the simulated pulse, no camera needed (same as T).
 const sampleButton = document.querySelector?.("#start-sample");
+// Title screen: play on the example recording (a replayed session, same as R).
+const replayButton = document.querySelector?.("#start-replay");
+replayButton?.addEventListener("click", () => {
+  sound.unlock();
+  if (state.mode === "title" && !state.menu) startReplay();
+});
 sampleButton?.addEventListener("click", () => {
   sound.unlock();
   if (state.mode === "title" && !state.menu) onKey("t");
@@ -400,7 +434,9 @@ function onTalkSignal(m, from) {
   if (!talkOn() || from !== signal || state.mode !== "play" || state.controlsOpen) return;
   if (!talkGesture.push(Number(m.t), performance.now())) return;
   const p = state.player;
-  state.pings.push({ ...createWave(p, TALK_REACH), voice: true });
+  const voiceWave = { ...createWave(p, TALK_REACH), voice: true };
+  state.pings.push(voiceWave);
+  ringTelemetry("voice", voiceWave, gameStress());
   state.voiceRings = (state.voiceRings || 0) + 1;
   fx.float("YOU SPOKE · GUARDS CAN HEAR YOUR VOICE", W / 2, H - 190, COLORS.voice, 3); // longer: easy to miss mid-sentence
 }
@@ -581,7 +617,7 @@ const chapterList = document.querySelector?.("#chapter-list");
 const practiceBox = document.querySelector?.("#practice-mode");
 
 function chaptersAllOpen() {
-  return live.serverMissing || isSample();
+  return live.serverMissing || isSample() || isReplay();
 }
 
 function refreshChapters() {
@@ -738,6 +774,10 @@ function onKey(k) {
   }
   if (state.mode === "title") {
     if (k === "m") useSample(signal === live);
+    if (k === "r") {
+      startReplay();
+      return;
+    }
     // No camera sending anything (or no server at all): Enter just starts playing on the
     // sample pulse instead of waiting in calibration for readings that will never come.
     if (k === "t" || (k === "enter" && (live.serverMissing || !live.phoneAlive()))) {
@@ -794,6 +834,7 @@ function useSample(on) {
   }
   const next = on ? mock : live;
   if (next === signal) return;
+  replaySignal = null;
   signal = next;
   live.active = signal === live;
   tracker.reset();
@@ -801,6 +842,53 @@ function useSample(on) {
 
 function isSample() {
   return signal === mock;
+}
+
+function isReplay() {
+  return Boolean(replaySignal) && signal === replaySignal;
+}
+
+/** { synthetic } while the pulse is a replayed recording (in the browser or from the server). */
+function replayInfo() {
+  if (isReplay()) return replaySignal.replay;
+  return signal === live && live.replay ? live.replay : null;
+}
+
+function replayLabel(info = replayInfo()) {
+  return info?.synthetic ? "synthetic example recording" : "replayed real session";
+}
+
+/**
+ * R on the title (or the button): play on the example recording shipped with the game, with its
+ * real timing. The badge, the guard report and the memory card all say it is a replay.
+ */
+async function startReplay(url = new URL(`../${EXAMPLE_RECORDING}`, import.meta.url)) {
+  if (state.mode !== "title" || state.replayLoading) return false;
+  state.replayLoading = true;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(String(res.status));
+    return useReplay(await res.text());
+  } catch {
+    fx.float("COULD NOT LOAD THE RECORDING", W / 2, H - 200, COLORS.alert);
+    return false;
+  } finally {
+    state.replayLoading = false;
+  }
+}
+
+/** Switches to a recording's readings (JSONL text) and starts calibration on them. */
+function useReplay(text) {
+  const data = replayReadings(text);
+  if (!data.readings.some((r) => r.msg.type === "pulse")) return false;
+  replaySignal = new ReplaySignal(tracker, data);
+  replaySignal.onBlink((m) => onBlinkSignal(m, replaySignal));
+  replaySignal.onTalk((m) => onTalkSignal(m, replaySignal));
+  signal = replaySignal;
+  live.active = false;
+  tracker.reset();
+  setMode("calibrate");
+  return true;
 }
 
 function calibrationSeconds() {
@@ -852,6 +940,7 @@ function syncMenu() {
   if (startButton) startButton.hidden = state.mode !== "title";
   if (resultsMenu) resultsMenu.hidden = state.mode !== "win";
   if (sampleButton && state.mode !== "title") sampleButton.hidden = true;
+  if (replayButton) replayButton.hidden = state.mode !== "title";
   if (titleMenu) titleMenu.hidden = state.mode !== "title";
   if (pauseButton) pauseButton.hidden = !PAUSABLE_MODES.includes(state.mode);
 }
@@ -904,6 +993,7 @@ function finishCalibration() {
   // starts clean, with no tarot cards, so its numbers are the chapter's own.
   state.run = { difficulty: settings.difficulty, practice: state.practice, startLevel: state.startLevel };
   tracker.history = tracker.history.filter((h) => h.tMs >= state.runStartMs - 1000);
+  telemetry("calibrated", { baseline: tracker.calibratedBaseline, difficulty: settings.difficulty, practice: state.practice, startLevel: state.startLevel + 1 });
   loadLevel(state.startLevel);
 }
 
@@ -1016,6 +1106,23 @@ function pulseCost() {
   return hasTarot("magician") ? 0.25 : PULSE_COST;
 }
 
+/** Once a second during play: Shadow, stress and pulse; and the moment the pulse is lost or back. */
+function recordPlayState(dt, nowMs) {
+  const lost = tracker.staleness(nowMs) > 8;
+  if (lost !== Boolean(state.pulseLost)) {
+    state.pulseLost = lost;
+    telemetry("signal", { state: lost ? "lost" : "back", ageS: Math.min(999, tracker.staleness(nowMs)) });
+  }
+  state.stateClock = (state.stateClock ?? 0) + dt;
+  if (state.stateClock < 1) return;
+  state.stateClock = 0;
+  telemetry("state", {
+    level: state.levelIndex + 1, shadow: state.charge, stress: gameStress(nowMs), bpm: tracker.smoothed, baseline: tracker.baseline,
+    invisible: state.invisible, hearReachM: state.hearReach / UNITS_PER_METRE, detection: clamp(state.detection, 0, 1),
+    lockdown: state.lockdown > 0 || state.escape > 0, practice: state.run.practice, difficulty: state.run.difficulty,
+  });
+}
+
 /** The numbers of the last finished run, for the write-up. */
 function runReport() {
   return buildReport({
@@ -1026,7 +1133,7 @@ function runReport() {
     endMs: state.runEndMs || performance.now(),
     calibratedBaseline: tracker.calibratedBaseline,
     levels: state.levelStats,
-    source: isSample() ? "Sample pulse" : "Live camera",
+    source: isSample() ? "Sample pulse" : replayInfo() ? (replayInfo().synthetic ? "Replay of a synthetic example recording" : "Replay of a recorded session") : "Live camera",
   });
 }
 
@@ -1044,6 +1151,7 @@ function downloadReport() {
 
 function addEvent(label, detail) {
   state.events.push(detail ? { tMs: performance.now(), label, detail } : { tMs: performance.now(), label });
+  telemetry("event", detail ? { label, detail } : { label });
 }
 
 /**
@@ -1159,6 +1267,7 @@ function update(dt, nowMs) {
     state.alarmIn = Math.max(0, state.alarmIn - dt);
     if (state.alarmIn === 0) startLockdown();
   }
+  if (state.mode === "play") recordPlayState(dt, nowMs);
 
   if (state.mode === "calibrate") {
     const secs = calibrationSeconds();
@@ -1314,9 +1423,13 @@ function update(dt, nowMs) {
     sound.heartbeat(stress, attack);
     if (attack) {
       state.charge = Math.max(0, state.charge - pulseCost());
-      state.pings.push(createWave(p, 110, hasTarot("tower") ? 3 : 1.8));
+      const wave = createWave(p, 110, hasTarot("tower") ? 3 : 1.8);
+      state.pings.push(wave);
+      ringTelemetry("stun", wave, stress);
     } else if (!state.invisible) {
-      state.pings.push(createWave(p, reach));
+      const wave = createWave(p, reach);
+      state.pings.push(wave);
+      ringTelemetry("heartbeat", wave, stress);
     }
   }
   tutorial.update(dt, {
@@ -2529,14 +2642,15 @@ function keyLine(parts, cx, y) {
 function drawSignalBadge(x, y, stale = false) {
   const sample = isSample();
   const alive = signal.phoneAlive();
-  const label = sample ? (state.mode === "play"
+  const replay = replayInfo();
+  const label = replay ? `REPLAY · ${replayLabel(replay)}` : sample ? (state.mode === "play"
     ? (mock.panicking ? "SAMPLE PULSE · release P to calm down" : "SAMPLE PULSE · hold P to raise")
     : "SAMPLE PULSE · no camera")
     : stale ? "PULSE LOST · LAST BPM"
     : alive ? `LIVE · SmartSpectra · ${live.source === "laptop" ? "laptop camera" : "phone"}`
     : live.serverMissing ? "NO GAME SERVER · sample run only"
     : "WAITING FOR CAMERA";
-  const col = sample ? COLORS.camera : stale ? "#f97316" : alive ? COLORS.exit : COLORS.dim;
+  const col = replay ? COLORS.core : sample ? COLORS.camera : stale ? "#f97316" : alive ? COLORS.exit : COLORS.dim;
   ctx.save();
   ctx.font = `bold ${px(12)}px ${SANS}`;
   const w = ctx.measureText(label).width + 34;
@@ -2558,7 +2672,7 @@ function drawSignalBadge(x, y, stale = false) {
 
 /** Seconds since each signal last arrived, and whether the blink gesture is in use. */
 function signalAges(nowMs) {
-  const blink = !blinkOn() ? "off" : isSample() ? "sample" : (nowMs - live.lastBlinkMs) / 1000;
+  const blink = !blinkOn() ? "off" : isSample() ? "sample" : (nowMs - (signal.lastBlinkMs ?? -Infinity)) / 1000;
   return {
     heart: tracker.staleness(nowMs),
     breath: tracker.breathingAtMs == null ? Infinity : (nowMs - tracker.breathingAtMs) / 1000,
@@ -2672,7 +2786,7 @@ function drawHud(nowMs) {
     } else if (state.alarmIn > 0) {
       msg = "Alarm incoming · look for cover";
       col = COLORS.alert;
-    } else if (signal === live && stale > 8) {
+    } else if (!isSample() && stale > 8) {
       msg = signal.phoneHint ? `Camera: ${signal.phoneHint}` : "Pulse missing · bring your face and chest into frame";
       col = "#fbbf24";
     } else if (state.guards.some((guard) => guard.heardFlash > 0 && guard.lured && !guard.stunned)) {
@@ -3004,7 +3118,7 @@ const FIT_COLORS = { ok: "#4ade80", bad: "#f43f5e", weak: "#fbbf24", unknown: "#
 function drawCameraCheck(x, y, w, nowMs) {
   const check = cameraCheck(nowMs);
   panel(x, y, w, 196, 0.72);
-  text(isSample() ? "CAMERA CHECK · SIMULATED" : "CAMERA CHECK", x + 18, y + 28, { size: 13, bold: true, color: GOLD_LIGHT });
+  text(isSample() ? "CAMERA CHECK · SIMULATED" : replayInfo() ? "CAMERA CHECK · REPLAY" : "CAMERA CHECK", x + 18, y + 28, { size: 13, bold: true, color: GOLD_LIGHT });
   [["FACE", check.face], ["CHEST", check.chest], ["LIGHT", check.light]].forEach(([name, light], i) => {
     const ly = y + 62 + i * 34;
     const col = FIT_COLORS[light.state] ?? FIT_COLORS.unknown;
@@ -3505,7 +3619,7 @@ function drawWin() {
   state.chartMarks = chart?.marks ?? [];
   state.chartArea = { x: 100, y: 290, w: 720, h: 376 };
   drawGuardReport(836, 290, W - 80 - 836 - 12, 376);
-  const pulseSource = isSample() ? "simulated sample pulse" : "live camera pulse";
+  const pulseSource = isSample() ? "simulated sample pulse" : replayInfo() ? replayLabel() : "live camera pulse";
   text(`Your run · ${pulseSource}, smoothed over time.`, W / 2, 706, { size: 13, align: "center", color: COLORS.dim });
   keyLine([{ key: "ENTER" }, { text: "PLAY AGAIN" }, { text: "   " }, { key: "L" }, { text: "SAVE RUN REPORT" },
     { text: "   " }, { key: "C" }, { text: "SAVE MEMORY CARD" }], W / 2, 744);
@@ -3556,7 +3670,10 @@ function drawGuardReport(x, y, w, h) {
   ctx.fillRect(x, y, w, h);
   ctx.restore();
   text("GUARD REPORT", x + 14, y + 24, { size: 13, bold: true, color: GOLD_LIGHT });
-  if (isSample()) text("simulated pulse", x + w - 14, y + 24, { size: 11, align: "right", color: COLORS.camera });
+  if (isSample() || replayInfo()) {
+    text(isSample() ? "simulated pulse" : replayInfo().synthetic ? "synthetic replay" : "replayed session", x + w - 14, y + 24,
+      { size: 11, align: "right", color: isSample() ? COLORS.camera : COLORS.core });
+  }
   text(guardSummaryText(entries), x + 14, y + 44, { size: 11, color: COLORS.dim, maxWidth: w - 28 });
   if (!entries.length) {
     text("No guard heard or saw you. A clean run.", x + 14, y + 76, { size: 13, color: COLORS.calm, maxWidth: w - 28 });
@@ -3655,6 +3772,12 @@ window.__hb = {
   get sample() {
     return isSample();
   },
+  get replay() {
+    return replayInfo();
+  },
+  useReplay,
+  startReplay,
+  telemetry,
   get objectiveStep() {
     return objectiveStep();
   },

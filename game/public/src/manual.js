@@ -103,6 +103,7 @@ export const MANUAL_PAGES = [
       "The Presage SmartSpectra SDK reads your pulse, breathing and blinks from the camera. Before each run the game takes 20 s to learn your calm baseline, so a naturally fast heart is not punished.",
       "Three lights under the pulse strip show whether each signal is arriving: green is fresh, amber is late, grey is off. Below them, the game tells you how far away a guard can hear your heartbeat right now.",
       "While calibrating, the camera check lights FACE, CHEST and LIGHT green only when the camera is happy, and names what to fix when it is not.",
+      "Replay a session, on the title screen, plays a recorded session's pulse with its real timing. The badge then says REPLAY, never LIVE.",
       "The results screen charts your whole run against your baseline and lists every time a guard heard or saw you, with your pulse at that moment. Save it as a memory card picture with C. The game is for fun and wellness only and is not a medical device.",
     ],
   },

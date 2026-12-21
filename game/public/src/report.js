@@ -21,7 +21,7 @@ function valueAt(history, tMs) {
  * @param {number} run.endMs
  * @param {number} run.calibratedBaseline
  * @param {object[]} run.levels per-level stats from the game
- * @param {string} run.source "live camera" or "sample"
+ * @param {string} run.source "Live camera", "Sample pulse" or a replay ("Replay of a recorded session")
  */
 export function buildReport({ history = [], breathing = [], events = [], startMs, endMs, calibratedBaseline, levels = [], source }) {
   const inRun = (t) => t >= startMs && t <= endMs;
@@ -49,7 +49,7 @@ export function buildReport({ history = [], breathing = [], events = [], startMs
     };
   });
 
-  const simulated = /sample/i.test(String(source ?? ""));
+  const simulated = /sample|synthetic/i.test(String(source ?? "")); // a replayed real session is real data
   const guardReport = events
     .filter((e) => GUARD_EVENTS.includes(e.label) && e.detail && inRun(e.tMs))
     .map((e) => guardEntry(e, startMs, simulated));

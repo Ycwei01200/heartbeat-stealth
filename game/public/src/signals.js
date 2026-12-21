@@ -139,6 +139,9 @@ export class LiveSignal {
     this.lastBlinkMs = -Infinity; // when the sensor last reported a blink
     this.talkListeners = [];
     this.lastTalkMs = -Infinity; // when the sensor last reported talking
+    this.readingListeners = []; // every pulse reading, kept or not (session recordings)
+    this.replay = null; // { synthetic } while the server is replaying a recording, not a live camera
+    this.lastReplayMs = -Infinity;
     this.failures = 0; // connection attempts that never opened
     this.everConnected = false;
     this.connect();
@@ -184,9 +187,14 @@ export class LiveSignal {
       }
       this.lastMessageMs = performance.now();
       if (m.source === "laptop" || m.source === "phone") this.source = m.source;
+      if (m.replay) {
+        this.replay = { synthetic: Boolean(m.synthetic) };
+        this.lastReplayMs = performance.now();
+      } else if (performance.now() - this.lastReplayMs > 5000) this.replay = null;
       if (!this.active) return;
       if (m.type === "pulse") {
         const ok = this.tracker.push(m.bpm, m.confidence, performance.now());
+        this.readingListeners.forEach((fn) => fn(m, ok));
         if (ok) this.listeners.forEach((fn) => fn(m));
       } else if (m.type === "breathing") {
         this.tracker.pushBreathing(m.rpm, performance.now());
@@ -205,6 +213,22 @@ export class LiveSignal {
 
   onPulse(fn) {
     this.listeners.push(fn);
+  }
+
+  /** Calls `fn(message, kept)` for every pulse reading that arrives, kept by the tracker or not. */
+  onReading(fn) {
+    this.readingListeners.push(fn);
+  }
+
+  /** Sends the game's own telemetry back to the server (kept only while it records a session). */
+  send(obj) {
+    if (this.connected && this.ws?.readyState === 1) {
+      try {
+        this.ws.send(JSON.stringify(obj));
+      } catch {
+        // a closing socket: the next message will find it closed
+      }
+    }
   }
 
   /** Calls `fn` with each blink the camera reports ({ t } in SDK microseconds). */
