@@ -3569,25 +3569,26 @@ function drawGuardReport(x, y, w, h) {
     const { when, who, numbers, tag } = guardLineParts(g);
     text(when, x + 14, ry, { size: 11, color: COLORS.dim, maxWidth: w - 28 });
     // A word tag as well as the colour, so the kinds stay apart without telling red from yellow.
-    const tagW = drawTag(tag, x + 14, ry + 5, col);
+    const tagW = drawTag(tag, x + 14, ry + 16, col);
     text(who.replace(/^practice: /, ""), x + 14 + tagW + 6, ry + 16, { size: 13, bold: true, color: col, maxWidth: w - 34 - tagW });
-    text(numbers, x + 14, ry + 32, { size: 11, color: "#d8cdb4", maxWidth: w - 28 });
+    text(numbers, x + 14, ry + (settings.largeText ? 35 : 33), { size: 11, color: "#d8cdb4", maxWidth: w - 28 });
   });
   if (entries.length > rows) text(`+${entries.length - rows} more in the run report (L)`, x + 14, y + h - 10, { size: 11, color: COLORS.dim });
 }
 
-/** A small outlined word tag (HEART, VOICE, SEEN…) at (x, y top). Returns its width. */
-function drawTag(label, x, y, color) {
+/** A small outlined word tag (HEART, VOICE, SEEN…) whose text sits on `baseline`. Returns its width. */
+function drawTag(label, x, baseline, color) {
   ctx.save();
-  ctx.font = `bold ${px(10)}px ${SANS}`;
+  const size = px(10);
+  ctx.font = `bold ${size}px ${SANS}`;
   const w = Math.ceil(ctx.measureText(label).width) + 10;
   ctx.strokeStyle = color;
   ctx.lineWidth = 1;
-  roundRect(x + 0.5, y + 0.5, w, px(10) + 5, 3);
+  roundRect(x + 0.5, baseline - Math.round(size * 0.8) - 3.5, w, Math.round(size * 0.8) + 7, 3);
   ctx.stroke();
   ctx.fillStyle = color;
   ctx.textAlign = "left";
-  ctx.fillText(label, x + 5.5, y + px(10) + 1);
+  ctx.fillText(label, x + 5.5, baseline);
   ctx.restore();
   return w + 1;
 }
