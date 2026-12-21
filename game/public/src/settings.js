@@ -29,6 +29,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   highContrast: false,
   motion: "system", // follow the system setting, or force reduced / full motion
   blink: true, // double blink at the camera throws a pebble
+  talk: true, // talking in front of the camera sends a loud voice ring
   muted: false,
 });
 
@@ -55,7 +56,7 @@ export function normalizeSettings(raw) {
   if (!raw || typeof raw !== "object") return s;
   if (Object.hasOwn(DIFFICULTIES, raw.difficulty)) s.difficulty = raw.difficulty;
   if (MOTION_CHOICES.includes(raw.motion)) s.motion = raw.motion;
-  for (const key of ["largeText", "highContrast", "blink", "muted"]) {
+  for (const key of ["largeText", "highContrast", "blink", "talk", "muted"]) {
     if (typeof raw[key] === "boolean") s[key] = raw[key];
   }
   return s;

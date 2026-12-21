@@ -72,6 +72,11 @@
     .title-menu { position: absolute; left: 8.59%; top: 70.5%; display: flex; gap: .5em; font: bold clamp(10px, 1.15cqw, 15px) system-ui, sans-serif; }
     .title-menu button { min-height: max(3.9%, 30px); padding: .35em .9em; border-radius: 6px; border: 1px solid #bd9f65; background: rgba(16, 27, 24, .88); color: #f6e3b2; }
 
+    /* Results screen: save the memory card or the run report (also C and L). */
+    .results-menu { position: absolute; left: 50%; top: 91.5%; transform: translateX(-50%); display: flex; gap: .6em; font: bold clamp(10px, 1.15cqw, 15px) system-ui, sans-serif; }
+    .results-menu button { min-height: max(3.9%, 30px); padding: .35em .9em; border-radius: 6px; border: 1px solid #bd9f65; background: rgba(16, 27, 24, .88); color: #f6e3b2; }
+    .results-menu .primary { background: #dcc18a; color: #2a1a0c; }
+
     /* Settings and chapter select. */
     dialog fieldset { border: 1px solid #bd9f6566; border-radius: 8px; margin: 0 0 .9rem; padding: .5rem .9rem .7rem; }
     dialog legend { color: #f6e3b2; font-weight: bold; padding: 0 .35rem; }
@@ -126,6 +131,10 @@
       <button id="open-manual" type="button" aria-haspopup="dialog">Manual</button>
       <button id="open-settings" type="button" aria-haspopup="dialog">Settings</button>
     </nav>
+    <nav class="results-menu" id="results-menu" aria-label="Save this run" hidden>
+      <button class="primary" id="save-card" type="button" aria-keyshortcuts="C">Save memory card (PNG) <kbd aria-hidden="true">C</kbd></button>
+      <button id="save-report" type="button" aria-keyshortcuts="L">Save run report (JSON) <kbd aria-hidden="true">L</kbd></button>
+    </nav>
     <button class="pause" id="pause-game" type="button" aria-haspopup="dialog" aria-keyshortcuts="Escape H" hidden>Pause <kbd aria-hidden="true">ESC</kbd></button>
   </main>
   <dialog id="pause-menu" aria-labelledby="pause-title">
@@ -139,11 +148,12 @@
       <dt><kbd>F</kbd></dt><dd>Spend charge to stun guards on your next beat</dd>
       <dt><kbd>Q</kbd></dt><dd>Hold to aim a pebble, release to throw: lure guards, or hit a brazier to douse it (3 per site)</dd>
       <dt>Blink twice</dt><dd>With the laptop camera: a quick double blink throws a pebble straight ahead</dd>
+      <dt>Talking</dt><dd>With the laptop camera: speaking sends a loud voice ring that guards can hear, even while you are vanished</dd>
       <dt><kbd>C</kbd></dt><dd>Hold your breath: smaller heartbeat rings for up to 3 s, then a louder gasp</dd>
       <dt><kbd>V</kbd> / <kbd>N</kbd></dt><dd>Switch view / mute audio</dd>
       <dt><kbd>G</kbd></dt><dd>Cinematic lighting and lens effects on or off</dd>
     </dl>
-    <p id="sample-help" hidden>Sample pulse · hold <kbd>P</kbd> to simulate panic, press <kbd>B</kbd> to simulate a double blink. Use <kbd>[</kbd> or <kbd>]</kbd> to adjust it.</p>
+    <p id="sample-help" hidden>Sample pulse · hold <kbd>P</kbd> to simulate panic, press <kbd>B</kbd> to simulate a double blink, <kbd>X</kbd> to simulate talking. Use <kbd>[</kbd> or <kbd>]</kbd> to adjust it.</p>
     <div class="menu-actions">
       <button class="resume" id="resume-game" type="button" aria-keyshortcuts="Escape H" autofocus>Resume</button>
       <button id="pause-manual" type="button" aria-haspopup="dialog">Manual</button>
@@ -178,6 +188,7 @@
         <legend>Sound and camera</legend>
         <label class="choice"><input type="checkbox" name="muted"><span>Mute all sound <small>Also <kbd>N</kbd>.</small></span></label>
         <label class="choice"><input type="checkbox" name="blink"><span>Blink twice to throw a pebble <small>Laptop camera only. <kbd>Q</kbd> always works.</small></span></label>
+        <label class="choice"><input type="checkbox" name="talk"><span>Guards hear you talk <small>Laptop camera only: speaking sends a loud voice ring. <kbd>X</kbd> acts it out in a sample run.</small></span></label>
       </fieldset>
     </form>
     <div class="menu-actions"><button class="resume" id="settings-done" type="button">Done</button></div>

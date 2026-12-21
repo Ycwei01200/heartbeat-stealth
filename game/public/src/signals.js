@@ -137,6 +137,8 @@ export class LiveSignal {
     this.listeners = [];
     this.blinkListeners = [];
     this.lastBlinkMs = -Infinity; // when the sensor last reported a blink
+    this.talkListeners = [];
+    this.lastTalkMs = -Infinity; // when the sensor last reported talking
     this.failures = 0; // connection attempts that never opened
     this.everConnected = false;
     this.connect();
@@ -191,6 +193,9 @@ export class LiveSignal {
       } else if (m.type === "blink") {
         this.lastBlinkMs = performance.now();
         this.blinkListeners.forEach((fn) => fn(m));
+      } else if (m.type === "talk") {
+        this.lastTalkMs = performance.now();
+        this.talkListeners.forEach((fn) => fn(m));
       } else if (m.type === "status") {
         this.phoneStatus = m.status;
         this.phoneHint = m.hint;
@@ -212,6 +217,11 @@ export class LiveSignal {
     return nowMs - this.lastBlinkMs < 30000;
   }
 
+  /** Calls `fn` each time the camera reports talking ({ t } in SDK microseconds). */
+  onTalk(fn) {
+    this.talkListeners.push(fn);
+  }
+
   /** True if the phone has sent anything in the last few seconds. */
   phoneAlive() {
     return performance.now() - this.lastMessageMs < 4000;
@@ -226,6 +236,7 @@ export class LiveSignal {
  * close by), like a real player's heart would, and it settles back when they ease off.
  * Hold P to act out extra panic: the pulse climbs while P is held and settles once released.
  * Press B to act out a deliberate double blink (throws a pebble, like blinking twice at the camera).
+ * Press X to act out speaking (a voice ring, like talking in front of the camera).
  * Development keys: "]" raise the resting pulse, "[" lower it, "\\" reset it.
  * Produces readings about once a second with a little noise, like the real SDK.
  */
@@ -244,6 +255,7 @@ export class MockSignal {
     this.nextReadingMs = 0;
     this.listeners = [];
     this.blinkListeners = [];
+    this.talkListeners = [];
     this.keys = keys ?? new Set();
     this.panicking = false;
     this.tension = 0; // 0..1, set by the game every frame
@@ -281,6 +293,16 @@ export class MockSignal {
     for (const blink of [{ type: "blink", t }, { type: "blink", t: t + 250000 }]) {
       this.blinkListeners.forEach((fn) => fn(blink));
     }
+  }
+
+  onTalk(fn) {
+    this.talkListeners.push(fn);
+  }
+
+  /** One "talk" message, sent the same way the camera sends one when you start speaking. */
+  talk(nowMs) {
+    const m = { type: "talk", t: Math.round(nowMs * 1000) };
+    this.talkListeners.forEach((fn) => fn(m));
   }
 
   /** How tense the situation is, 0..1. The pulse drifts towards resting + 30 bpm × tension. */

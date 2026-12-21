@@ -23,10 +23,11 @@ export const MANUAL_PAGES = [
     image: "assets/manual/rings.webp",
     alt: "The screen tinged red by a racing pulse, a heartbeat ring on the floor, and a guard marked HEARD turning toward Iona.",
     sample: true,
-    keys: [],
+    keys: [["Talking", "with the laptop camera, speaking sends a big orange voice ring"], ["X", "sample run only: acts out talking"]],
     body: [
       "Every real heartbeat sends a ring across the floor. A guard the ring touches hears it and comes to look where you stood.",
       "The rings follow your own pulse: a faster heart sends more rings, and a heart above your calm baseline sends bigger ones. Walls muffle them.",
+      "Keep quiet, too: with the laptop camera, talking sends an orange voice ring bigger than a calm heartbeat, even while you are vanished. You can turn this off in Settings.",
     ],
   },
   {
@@ -101,7 +102,8 @@ export const MANUAL_PAGES = [
     body: [
       "The Presage SmartSpectra SDK reads your pulse, breathing and blinks from the camera. Before each run the game takes 20 s to learn your calm baseline, so a naturally fast heart is not punished.",
       "Three lights under the pulse strip show whether each signal is arriving: green is fresh, amber is late, grey is off. Below them, the game tells you how far away a guard can hear your heartbeat right now.",
-      "The results screen charts your whole run against your baseline. The game is for fun and wellness only and is not a medical device.",
+      "While calibrating, the camera check lights FACE, CHEST and LIGHT green only when the camera is happy, and names what to fix when it is not.",
+      "The results screen charts your whole run against your baseline and lists every time a guard heard or saw you, with your pulse at that moment. Save it as a memory card picture with C. The game is for fun and wellness only and is not a medical device.",
     ],
   },
 ];

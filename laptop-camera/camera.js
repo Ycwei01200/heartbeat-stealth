@@ -1,9 +1,9 @@
 // Heartbeat Stealth: laptop webcam sensor.
 //
 // Runs the Presage SmartSpectra SDK (Node.js) on the laptop's own camera and sends each new
-// pulse value, breathing rate, each detected blink and the SDK's framing hint to the game
-// server, on exactly the same HTTP path the Android phone app uses. Only numbers leave this
-// process; camera frames stay inside the SDK on this laptop and are never saved.
+// pulse value, breathing rate, each detected blink, when you talk, and the SDK's framing hint
+// to the game server, on exactly the same HTTP path the Android phone app uses. Only numbers
+// leave this process; camera frames stay inside the SDK on this laptop and are never saved.
 //
 //   cd laptop-camera && npm install && npm start
 //
@@ -12,6 +12,8 @@
 // SERVER=http://127.0.0.1:8787 is the default game server address.
 // BLINK=0 stops asking the SDK for blinks (a double blink throws a pebble in the game).
 // BLINK_LOG=1 prints every blink the SDK reports, to check detection before playing.
+// TALK=0 stops asking the SDK for talking (speaking sends a loud voice ring in the game).
+// TALK_LOG=1 prints each talk message sent, to check detection before playing.
 
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -26,7 +28,7 @@ import {
   cardioMetrics,
   decodeMetrics,
 } from "@smartspectra/node-sdk";
-import { createBlinkReader, readBlinks } from "./blinks.js";
+import { createBlinkReader, createTalkReader, readBlinks, readTalk } from "./blinks.js";
 
 const SERVER = process.env.SERVER || "http://127.0.0.1:8787";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -84,16 +86,20 @@ const HINTS = {
 
 const BLINK = process.env.BLINK !== "0";
 const BLINK_LOG = process.env.BLINK_LOG === "1";
+const TALK = process.env.TALK !== "0";
+const TALK_LOG = process.env.TALK_LOG === "1";
 
 const sdk = new SmartSpectraSDK({
   apiKey: key,
   // Pulse and breathing by default (slow breathing charges Shadow faster in the game).
   // BREATHING=0 asks for pulse only. Either way the SDK waits until it sees you down to mid-chest.
-  // Blinking (MetricType.BLINKING, from the SDK's face bundle) is added unless BLINK=0.
+  // Blinking (MetricType.BLINKING, from the SDK's face bundle) is added unless BLINK=0,
+  // and talking (MetricType.TALKING, same bundle) unless TALK=0.
   requestedMetrics: [
     ...cardioMetrics,
     ...(process.env.BREATHING === "0" ? [] : breathingMetrics),
     ...(BLINK ? [MetricType.BLINKING] : []),
+    ...(TALK ? [MetricType.TALKING] : []),
   ],
   enableTelemetry: false,
 });
@@ -102,6 +108,7 @@ let status = "STARTING";
 let lastPulseTs = 0;
 let lastBreathTs = 0;
 const blinkReader = createBlinkReader();
+const talkReader = createTalkReader();
 let lastHint = "";
 
 sdk.on("processingStatus", (s) => {
@@ -139,6 +146,11 @@ sdk.on("metrics", (buf) => {
   for (const t of readBlinks(blinkReader, m?.face?.blinking)) {
     if (BLINK_LOG) console.log(`\nblink at ${t} µs`);
     send({ type: "blink", t });
+  }
+  // Talking: sent when it starts and about once a second while it lasts.
+  for (const t of readTalk(talkReader, m?.face?.talking)) {
+    if (TALK_LOG) console.log(`\ntalking at ${t} µs`);
+    send({ type: "talk", t });
   }
   for (const s of m?.breathing?.rate ?? []) {
     if (ts(s) > lastBreathTs && s.value > 0) {
