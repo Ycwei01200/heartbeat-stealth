@@ -775,8 +775,14 @@ canvas.addEventListener?.("click", (e) => {
   }
 });
 let pointerLockRefused = false;
+let pointerLockWorked = false; // the mouse has been locked at least once on this page
+/**
+ * A refused lock means "this page can't lock the mouse" only if it never could. Once it has
+ * worked, a refusal is temporary: Chrome turns down a new lock for about a second after the
+ * player leaves one with Esc, and the next click should ask again instead of throwing.
+ */
 function refusePointerLock() {
-  pointerLockRefused = true;
+  if (!pointerLockWorked) pointerLockRefused = true;
   clearMouseTurn();
 }
 document.addEventListener?.("pointerlockerror", refusePointerLock);
@@ -798,6 +804,7 @@ document.addEventListener?.("pointerlockerror", clearMouseTurn);
 document.addEventListener?.("pointerlockchange", () => {
   if (document.pointerLockElement === canvas) {
     pointerWasLocked = true;
+    pointerLockWorked = true;
     if (state.mode !== "play" || state.controlsOpen) releasePointer();
     return;
   }
