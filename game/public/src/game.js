@@ -838,6 +838,17 @@ function useSample(on) {
   signal = next;
   live.active = signal === live;
   tracker.reset();
+  forgetGestures();
+}
+
+/**
+ * Each pulse source stamps blinks and talking on its own clock (the camera's SDK time, or the
+ * game clock for the sample pulse and replays), so what the gestures remember from one source
+ * would make them drop everything from the next. Called whenever the source changes.
+ */
+function forgetGestures() {
+  blinkGesture.reset();
+  talkGesture.reset();
 }
 
 function isSample() {
@@ -887,6 +898,7 @@ function useReplay(text) {
   signal = replaySignal;
   live.active = false;
   tracker.reset();
+  forgetGestures();
   setMode("calibrate");
   return true;
 }
