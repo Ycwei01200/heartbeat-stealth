@@ -59,9 +59,9 @@ The results screen shows a calm score per site, a chart of your pulse over the w
 
 ## Demo
 
-{% embed https://youtu.be/CBMwT64c-RU %}
+{% embed https://youtu.be/z_5orWKPRq0 %}
 
-One real-camera run, trimmed to the highlights. I'm top right; the pulse the game is using is top left. From 0:58 in the bath house: I steal the core, the alarm goes off, my pulse climbs to 90 and I breathe it back down. (The video was recorded before blinks, talking and the still-head vanish were added.)
+One real-camera run, trimmed to the highlights. I'm top right; the pulse the game is using is top left. From 0:58 in the bath house: I steal the core, the alarm goes off, my pulse climbs to 90 and I breathe it back down. From 2:43, the face controls added since that run, from the same webcam: a double blink throws a pebble that lures two guards, talking makes a guard come to look, and keeping my head still vanishes Iona.
 
 ![The garden at night, a brazier and the core](https://raw.githubusercontent.com/Ycwei01200/heartbeat-stealth/main/docs/screenshots/cinematic-garden-brazier.jpg)
 
@@ -119,7 +119,16 @@ Readings arrive at an irregular rate and they're noisy. The game takes a median 
 - After 8 s without a pulse the game says the signal is lost and turns off the calm-only abilities, so losing the camera can't be used as a shortcut.
 - Smoothing costs time. The number on screen trails your real heart by a few seconds, which is fine for "calm down after the alarm" and too slow for anything twitchy, so I didn't build anything twitchy on it.
 - The numbers above come from one person (me), so they're a single example, not a study.
-- Blinks, talking and the still-head vanish are the newest part. I tested them with recorded and simulated camera messages through the real game server, and the thresholds can be changed without code (`?blinkgap=900` for a slower double blink, `?blink=off`, `?talk=off`, Settings → Controls), but they have had far less time in front of a real camera than the pulse has.
+- Blinks, talking and the still-head vanish are the newest part, and I've recorded one real-camera session with them so far (87 s; its blink throw is in the video):
+
+  | Signal | Messages | Delay from the SDK's timestamp to the game server |
+  | --- | --- | --- |
+  | Head movement | 5.9 a second (landmarks at 30 fps) | median 9 ms |
+  | Blinks | 20 | median 37 ms, at most 85 ms |
+  | Talking | 7 | median 34 ms |
+  | Pulse | 0.6 a second | median 1.3 s (the SDK's own processing) |
+
+  Calibration set my personal "still" line at 0.18 face widths per second, and all 8 vanishes in that session came from holding my head still, none from Space. Talking was picked up when I spoke. Blinking is the weak one: the SDK reported 20 blinks in 87 s, and most of my quick double blinks came through as a single blink. Only three came through as two (0.14, 0.24 and 0.40 s apart), and the one during play threw the pebble in the video. `?blinkgap=900` allows a slower pair, and `?blink=off`, `?talk=off` and Settings → Controls turn each control off.
 - To measure this properly I added session recording: `npm run record` writes the camera's numbers and what the game did with them (rings, guards hearing you, vanishes) to a local file, and `npm run analyze` turns recordings into a report with reading rates, delays and gaps. The example report in the repo is from a synthetic recording and says so.
 - The *sample pulse* mode is a fake pulse that follows the danger in the game (hold P to panic). It feels odd in a pulse game, but without it nobody without a camera could try the game. It's clearly labelled, and the real camera is the default.
 
