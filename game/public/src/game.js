@@ -162,6 +162,7 @@ const viewArt = {
   sneakFront: new Image(),
   sneakRear: new Image(),
 };
+viewArt.textures.crossOrigin = "anonymous"; // its pixels are read for the floor; allowed even if a host serves it elsewhere
 viewArt.textures.src = new URL("../assets/roman-night-materials.webp", import.meta.url).href;
 viewArt.guard.src = new URL("../assets/view-guard.png", import.meta.url).href;
 viewArt.canopy.src = new URL("../assets/view-canopy.png", import.meta.url).href;

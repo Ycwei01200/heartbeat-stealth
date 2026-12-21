@@ -14,7 +14,7 @@ export const MANUAL_PAGES = [
     keys: [["W A S D", "move, relative to the camera"], ["Mouse / ← →", "turn the camera (click the view first)"], ["V", "switch to the overhead map view"]],
     body: [
       "You play Iona, a thief in a Roman villa at night. Each chapter has the same three steps: steal the CORE, survive the alarm, reach the EXIT.",
-      "Follow the gold markers at the edge of the screen. The small map in the top right shows the rooms around you.",
+      "Follow the CORE and EXIT markers on screen. The small map in the top right shows the rooms around you.",
     ],
   },
   {
