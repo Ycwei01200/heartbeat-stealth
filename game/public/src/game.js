@@ -3486,9 +3486,9 @@ function drawGuardReport(x, y, w, h) {
     text("No guard heard or saw you. A clean run.", x + 14, y + 76, { size: 13, color: COLORS.calm, maxWidth: w - 28 });
     return;
   }
-  const rows = 6;
+  const rows = 5;
   entries.slice(0, rows).forEach((g, i) => {
-    const ry = y + 74 + i * 48;
+    const ry = y + 76 + i * 56;
     const col = g.what === "heard you speak" ? COLORS.voice : g.what === "heard your heartbeat" ? COLORS.player : COLORS.guard;
     const { when, who, numbers } = guardLineParts(g);
     text(when, x + 14, ry, { size: 11, color: COLORS.dim, maxWidth: w - 28 });
