@@ -97,6 +97,8 @@
     .choice small { display: block; color: #c9bfa8; }
     .note { color: #c9bfa8; font-size: .92em; }
     .select-row { justify-content: space-between; align-items: center; flex-wrap: wrap; }
+    .choice span, .choice small { min-width: 0; overflow-wrap: anywhere; }
+    .select-row select { max-width: 100%; }
     select { font: inherit; background: #0b1311; color: #eee4ce; border: 1px solid #bd9f65; border-radius: 6px; padding: .25em .4em; }
     .chapter-list { list-style: none; padding: 0; margin: .9rem 0; display: grid; gap: .55rem; }
     .chapter { width: 100%; text-align: left; display: grid; gap: .15rem; padding: .75em 1em !important; }
@@ -205,15 +207,15 @@
       </fieldset>
       <fieldset>
         <legend>Sound and camera</legend>
-        <label class="choice select-row"><span>Controls <small>Body: keep your head still for a second to vanish (laptop camera). SPACE always works too.</small></span>
+        <label class="choice select-row"><span>Controls <small>Body: keep your head still for a second to vanish (laptop camera). Automatic uses body only while a live camera sends head data. SPACE always works too.</small></span>
           <select name="controls">
-            <option value="auto">Automatic (body with a live camera, keyboard otherwise)</option>
+            <option value="auto">Automatic</option>
             <option value="body">Body</option>
             <option value="keyboard">Keyboard</option>
           </select>
         </label>
         <label class="choice"><input type="checkbox" name="muted"><span>Mute all sound</span></label>
-        <label class="choice"><input type="checkbox" name="blink"><span>Blink twice to throw a pebble <small>Laptop camera only. <kbd>Q</kbd> always works.</small></span></label>
+        <label class="choice"><input type="checkbox" name="blink"><span>Blink twice to throw a pebble <small>Laptop camera only. A click always works.</small></span></label>
         <label class="choice"><input type="checkbox" name="talk"><span>Guards hear you talk <small>Laptop camera only: speaking sends a loud voice ring. <kbd>X</kbd> acts it out in a sample run.</small></span></label>
       </fieldset>
     </form>
