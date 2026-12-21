@@ -382,7 +382,7 @@ function onTalkSignal(m, from) {
   const p = state.player;
   state.pings.push({ ...createWave(p, TALK_REACH), voice: true });
   state.voiceRings = (state.voiceRings || 0) + 1;
-  fx.float("YOU SPOKE · GUARDS CAN HEAR YOUR VOICE", W / 2, H - 190, COLORS.voice);
+  fx.float("YOU SPOKE · GUARDS CAN HEAR YOUR VOICE", W / 2, H - 190, COLORS.voice, 3); // longer: easy to miss mid-sentence
 }
 
 function advancePebbles(dt) {
