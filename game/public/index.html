@@ -65,6 +65,53 @@
     dialog button { padding: .6em .9em; min-height: 40px; }
     dialog .resume { background: #dcc18a; color: #2a1a0c; font-weight: bold; }
     button:hover { filter: brightness(1.15); }
+    button:disabled { cursor: not-allowed; filter: grayscale(.6) brightness(.75); }
+
+    /* Title menu: three small buttons under PLAY. */
+    .title-menu { position: absolute; left: 8.59%; top: 70.5%; display: flex; gap: .5em; font: bold clamp(10px, 1.15cqw, 15px) system-ui, sans-serif; }
+    .title-menu button { min-height: max(3.9%, 30px); padding: .35em .9em; border-radius: 6px; border: 1px solid #bd9f65; background: rgba(16, 27, 24, .88); color: #f6e3b2; }
+
+    /* Settings and chapter select. */
+    dialog fieldset { border: 1px solid #bd9f6566; border-radius: 8px; margin: 0 0 .9rem; padding: .5rem .9rem .7rem; }
+    dialog legend { color: #f6e3b2; font-weight: bold; padding: 0 .35rem; }
+    .choice { display: flex; gap: .6rem; align-items: flex-start; margin: .35rem 0; cursor: pointer; }
+    .choice input { margin-top: .3em; accent-color: #dcc18a; width: 1.05em; height: 1.05em; }
+    .choice small { display: block; color: #c9bfa8; }
+    .note { color: #c9bfa8; font-size: .92em; }
+    .select-row { justify-content: space-between; align-items: center; flex-wrap: wrap; }
+    select { font: inherit; background: #0b1311; color: #eee4ce; border: 1px solid #bd9f65; border-radius: 6px; padding: .25em .4em; }
+    .chapter-list { list-style: none; padding: 0; margin: .9rem 0; display: grid; gap: .55rem; }
+    .chapter { width: 100%; text-align: left; display: grid; gap: .15rem; padding: .75em 1em !important; }
+    .chapter strong { color: #f6e3b2; font: bold 1.15rem Georgia, serif; }
+    .chapter span { color: #c9bfa8; }
+
+    /* Field manual: contents on the left, a large picture and the explanation on the right. */
+    dialog.manual { width: min(68rem, calc(100% - 2rem)); padding: 0; overflow: hidden; display: none; }
+    dialog.manual[open] { display: flex; flex-direction: column; }
+    .manual header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .8rem 1.2rem; border-bottom: 1px solid #bd9f6566; background: linear-gradient(#1b2b26, #101b18); }
+    .manual header h1 { font-size: 1.5rem; margin: 0; }
+    .manual-body { display: grid; grid-template-columns: minmax(12rem, 16rem) 1fr; min-height: 0; flex: 1; }
+    .manual nav { border-right: 1px solid #bd9f6566; background: #0b1311; overflow-y: auto; }
+    .manual nav ol { list-style: none; margin: 0; padding: .5rem 0; }
+    .manual-tab { display: block; width: 100%; text-align: left; border: 0 !important; border-left: 4px solid transparent !important; border-radius: 0 !important; background: transparent !important; color: #d8cdb4 !important; padding: .7em 1em !important; }
+    .manual-tab[aria-current="page"] { border-left-color: #dcc18a !important; background: #1b2b26 !important; color: #f6e3b2 !important; font-weight: bold; }
+    .manual article { overflow-y: auto; padding: 1rem 1.4rem 1.4rem; max-height: calc(100vh - 7rem); }
+    .manual figure { margin: 0; }
+    .manual img { display: block; width: 100%; height: auto; border: 1px solid #bd9f65; border-radius: 8px; background: #04060c; }
+    .manual figcaption { color: #9aa79c; font-size: .82em; margin-top: .3rem; }
+    .manual h2 { color: #f6e3b2; font: bold 1.45rem Georgia, serif; margin: .9rem 0 .2rem; }
+    @media (max-width: 720px) {
+      .manual-body { grid-template-columns: 1fr; }
+      .manual nav { border-right: 0; border-bottom: 1px solid #bd9f6566; max-height: 9rem; }
+    }
+
+    /* Large text: dialogs and the title menu; the canvas HUD scales its small text itself. */
+    body.large-text dialog { font-size: 17px; }
+    body.large-text .title-menu { font-size: clamp(12px, 1.4cqw, 18px); }
+    /* High contrast: a crisper picture and brighter menus. */
+    body.high-contrast .stage canvas { filter: contrast(1.18) brightness(1.06); }
+    body.high-contrast dialog { background: #050908; color: #ffffff; border-color: #f6e3b2; }
+    body.high-contrast .note, body.high-contrast .choice small, body.high-contrast .chapter span { color: #e8e1d0; }
   </style>
 </head>
 <body>
@@ -72,6 +119,11 @@
     <canvas id="post" width="1280" height="844" aria-hidden="true"></canvas>
     <canvas id="game" width="1280" height="844" tabindex="0" aria-label="Game view. Press Escape or H to pause during a mission.">Heartbeat Stealth requires canvas support.</canvas>
     <button class="start" id="start-game" type="button" aria-keyshortcuts="Enter" hidden><span id="start-label">PLAY</span><kbd aria-hidden="true">ENTER</kbd></button>
+    <nav class="title-menu" id="title-menu" aria-label="Main menu" hidden>
+      <button id="open-chapters" type="button" aria-haspopup="dialog">Chapters</button>
+      <button id="open-manual" type="button" aria-haspopup="dialog">Manual</button>
+      <button id="open-settings" type="button" aria-haspopup="dialog">Settings</button>
+    </nav>
     <button class="pause" id="pause-game" type="button" aria-haspopup="dialog" aria-keyshortcuts="Escape H" hidden>Pause <kbd aria-hidden="true">ESC</kbd></button>
   </main>
   <dialog id="pause-menu" aria-labelledby="pause-title">
@@ -92,7 +144,58 @@
     <p id="sample-help" hidden>Sample pulse · hold <kbd>P</kbd> to simulate panic, press <kbd>B</kbd> to simulate a double blink. Use <kbd>[</kbd> or <kbd>]</kbd> to adjust it.</p>
     <div class="menu-actions">
       <button class="resume" id="resume-game" type="button" aria-keyshortcuts="Escape H" autofocus>Resume</button>
+      <button id="pause-manual" type="button" aria-haspopup="dialog">Manual</button>
+      <button id="pause-settings" type="button" aria-haspopup="dialog">Settings</button>
       <button id="quit-game" type="button">End run and return to title</button>
+    </div>
+  </dialog>
+  <dialog id="settings-menu" aria-labelledby="settings-title">
+    <h1 id="settings-title">Settings</h1>
+    <form id="settings-form">
+      <fieldset>
+        <legend>Difficulty</legend>
+        <label class="choice"><input type="radio" name="difficulty" value="easy"><span>Easy<small>Smaller heartbeat rings, shorter guard sight, faster SHADOW.</small></span></label>
+        <label class="choice"><input type="radio" name="difficulty" value="normal"><span>Normal<small>The game as tuned.</small></span></label>
+        <label class="choice"><input type="radio" name="difficulty" value="hard"><span>Hard<small>Bigger rings, sharper guards, slower SHADOW.</small></span></label>
+        <p class="note" id="difficulty-note">Applies from the next run you start.</p>
+      </fieldset>
+      <fieldset>
+        <legend>Display</legend>
+        <label class="choice"><input type="checkbox" name="largeText"><span>Large text</span></label>
+        <label class="choice"><input type="checkbox" name="highContrast"><span>High contrast</span></label>
+        <label class="choice"><input type="checkbox" name="cinematic"><span>Cinematic lighting and lens effects <small>Also <kbd>G</kbd> in play. Needs WebGL.</small></span></label>
+        <label class="choice select-row"><span>Motion effects <small>Screen shake, marker bob and lens kick.</small></span>
+          <select name="motion">
+            <option value="system">Follow my system setting</option>
+            <option value="reduce">Reduce</option>
+            <option value="full">Full</option>
+          </select>
+        </label>
+      </fieldset>
+      <fieldset>
+        <legend>Sound and camera</legend>
+        <label class="choice"><input type="checkbox" name="muted"><span>Mute all sound <small>Also <kbd>N</kbd>.</small></span></label>
+        <label class="choice"><input type="checkbox" name="blink"><span>Blink twice to throw a pebble <small>Laptop camera only. <kbd>Q</kbd> always works.</small></span></label>
+      </fieldset>
+    </form>
+    <div class="menu-actions"><button class="resume" id="settings-done" type="button">Done</button></div>
+  </dialog>
+  <dialog id="chapters-menu" aria-labelledby="chapters-title">
+    <h1 id="chapters-title">Chapters</h1>
+    <p id="chapters-note">Clear a chapter to open the next one.</p>
+    <ol class="chapter-list" id="chapter-list"></ol>
+    <label class="choice"><input type="checkbox" id="practice-mode"><span>Practice mode<small>Being spotted only warns you, and the run is not scored.</small></span></label>
+    <p class="note">A chapter picked here starts without tarot cards. Calibration runs first, as always.</p>
+    <div class="menu-actions"><button id="chapters-done" type="button">Back</button></div>
+  </dialog>
+  <dialog id="manual-menu" class="manual" aria-labelledby="manual-title">
+    <header>
+      <h1 id="manual-title">Field manual</h1>
+      <button id="manual-done" type="button">Close <kbd aria-hidden="true">ESC</kbd></button>
+    </header>
+    <div class="manual-body">
+      <nav aria-label="Manual pages"><ol id="manual-nav"></ol></nav>
+      <article id="manual-view" aria-live="polite" aria-labelledby="manual-page-title"></article>
     </div>
   </dialog>
   <script type="module" src="src/game.js"></script>
