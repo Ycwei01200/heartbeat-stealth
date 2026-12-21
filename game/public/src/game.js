@@ -30,8 +30,11 @@ import { Tutorial } from "./tutorial.js";
 import { GRADES, PostFx, postSettings, TITLE_GRADE } from "./post.js";
 import { Ambient } from "./ambient.js";
 import { Breath } from "./breath.js";
-import { buildReport, reportSentences } from "./report.js";
+import { buildReport, guardLineParts, reportSentences } from "./report.js";
 import { BlinkGesture, blinkOptions } from "./blink.js";
+import { TalkGesture, talkOptions, TALK_REACH } from "./talk.js";
+import { fitCheck } from "./fit-check.js";
+import { CARD_H, CARD_W, drawMemoryCard, guardSummaryText } from "./memory-card.js";
 import { aimPoint, throwTarget, FLIGHT_SECONDS, guardsInEarshot, launchPebble, NOISE_RADIUS, PEBBLES_PER_LEVEL, pebblePosition } from "./distraction.js";
 import { advanceBeat, createWave, drawTarot, PULSE_COST, ringReach, TAROT, UNITS_PER_METRE, WALL_REACH, waveRadius, waveReaches, WAVE_LIFE, WAVE_TRAVEL } from "./heartbeat.js";
 import { chapterOpen, DIFFICULTIES, loadSettings, loadUnlocked, normalizeSettings, reduceMotion, saveSettings, unlockAfter } from "./settings.js";
@@ -85,6 +88,7 @@ const COLORS = {
   intel: "#facc15",
   text: "#e2e8f0",
   dim: "#7c8aa5",
+  voice: "#fb923c", // voice rings: talking in front of the camera
 };
 
 const canvas = document.getElementById("game");
@@ -221,6 +225,15 @@ function blinkOn() {
 }
 live.onBlink((m) => onBlinkSignal(m, live));
 
+// Talking in front of the camera sends a voice ring bigger than any calm heartbeat.
+// ?talk=off in the page address turns it off; so does the setting.
+const TALK = talkOptions(typeof location !== "undefined" ? location.search : "");
+const talkGesture = new TalkGesture();
+function talkOn() {
+  return TALK.enabled && settings.talk;
+}
+live.onTalk((m) => onTalkSignal(m, live));
+
 let level = new Level(0);
 
 const state = {
@@ -278,12 +291,38 @@ const state = {
   menu: null, // "settings" | "manual" | "chapters" while one of those dialogs is open
   hearReach: 0, // how far a guard can hear your heartbeat right now, world units
   practiceWarnings: 0,
+  seenBy: null, // the watcher who saw you best this frame (guard report)
+  voiceRings: 0, // voice rings sent this run (talking in front of the camera, or X in a sample run)
 };
 
 const startButton = document.querySelector?.("#start-game");
 const startLabel = document.querySelector?.("#start-label");
+const startNote = document.querySelector?.("#start-note");
 const pauseButton = document.querySelector?.("#pause-game");
 const pauseMenu = document.querySelector?.("#pause-menu");
+// Results screen buttons: the same as C and L there.
+const resultsMenu = document.querySelector?.("#results-menu");
+// Title screen: play straight away on the simulated pulse, no camera needed (same as T).
+const sampleButton = document.querySelector?.("#start-sample");
+sampleButton?.addEventListener("click", () => {
+  sound.unlock();
+  if (state.mode === "title" && !state.menu) onKey("t");
+});
+document.querySelector?.("#save-card")?.addEventListener("click", () => downloadMemoryCard());
+document.querySelector?.("#save-report")?.addEventListener("click", () => downloadReport());
+const saveStatus = document.querySelector?.("#save-status");
+let saveStatusTimer = null;
+/** A small note beside the save buttons ("Memory card saved"), instead of text over the chart. */
+function showSaveStatus(message) {
+  state.saveNote = { message, until: performance.now() + 3000 };
+  if (!saveStatus) return;
+  saveStatus.textContent = message;
+  saveStatus.hidden = false;
+  clearTimeout(saveStatusTimer);
+  saveStatusTimer = setTimeout(() => {
+    saveStatus.hidden = true;
+  }, 3000);
+}
 const pauseReason = document.querySelector?.("#pause-reason");
 const moveHelp = document.querySelector?.("#move-help");
 const turnHelp = document.querySelector?.("#turn-help");
@@ -350,6 +389,20 @@ function onBlinkSignal(m, from) {
   if (!blinkGesture.push(Number(m.t), performance.now())) return;
   state.blinkThrows = (state.blinkThrows || 0) + 1;
   if (throwPebble()) fx.float("BLINK · PEBBLE THROWN", W / 2, H - 160, "#e4d8bd");
+}
+
+/**
+ * The camera saw you talking (or X in a sample run). During play your voice goes out as a big
+ * ring from where you stand, through the same hearing rules as a heartbeat ring. Vanishing
+ * silences your heart, not your voice.
+ */
+function onTalkSignal(m, from) {
+  if (!talkOn() || from !== signal || state.mode !== "play" || state.controlsOpen) return;
+  if (!talkGesture.push(Number(m.t), performance.now())) return;
+  const p = state.player;
+  state.pings.push({ ...createWave(p, TALK_REACH), voice: true });
+  state.voiceRings = (state.voiceRings || 0) + 1;
+  fx.float("YOU SPOKE · GUARDS CAN HEAR YOUR VOICE", W / 2, H - 190, COLORS.voice, 3); // longer: easy to miss mid-sentence
 }
 
 function advancePebbles(dt) {
@@ -489,7 +542,7 @@ function syncSettingsForm() {
   const f = settingsForm.elements;
   if (f.difficulty) f.difficulty.value = settings.difficulty;
   if (f.motion) f.motion.value = settings.motion;
-  for (const name of ["largeText", "highContrast", "blink", "muted"]) if (f[name]) f[name].checked = settings[name];
+  for (const name of ["largeText", "highContrast", "blink", "talk", "muted"]) if (f[name]) f[name].checked = settings[name];
   if (f.cinematic) {
     f.cinematic.checked = Boolean(cinematic && post);
     f.cinematic.disabled = !post || postLost;
@@ -509,6 +562,7 @@ settingsForm?.addEventListener("change", () => {
     largeText: f.largeText?.checked,
     highContrast: f.highContrast?.checked,
     blink: f.blink?.checked,
+    talk: f.talk?.checked,
     muted: f.muted?.checked,
   });
   if (f.cinematic && f.cinematic.checked !== Boolean(cinematic && post)) toggleCinematic();
@@ -586,6 +640,14 @@ function canvasPoint(e) {
   if (!rect?.width) return null;
   return { x: (e.clientX - rect.left) * W / rect.width, y: (e.clientY - rect.top) * H / rect.height };
 }
+/** The results chart's event group under the mouse: on its label, or near one of its lines. */
+function chartMarkAt(point) {
+  const a = state.chartArea;
+  if (!point || !a || point.x < a.x || point.x > a.x + a.w || point.y < a.y || point.y > a.y + a.h) return null;
+  return (state.chartMarks ?? []).find((m) => (point.y <= m.bottom + 4 && point.x >= m.left - 4 && point.x <= m.right + 4) ||
+    m.events.some((ev) => Math.abs(ev.x - point.x) <= 5)) ?? null;
+}
+
 function tarotCardAt(point) {
   if (!point || state.mode !== "clear") return -1;
   return state.tarotOffer.findIndex((_, index) => {
@@ -598,6 +660,11 @@ function tarotCardAt(point) {
   });
 }
 canvas.addEventListener?.("mousemove", (e) => {
+  if (state.mode === "win") {
+    state.chartHover = chartMarkAt(canvasPoint(e));
+    if (canvas.style) canvas.style.cursor = state.chartHover ? "help" : "";
+    return;
+  }
   if (state.mode !== "clear") return;
   const index = tarotCardAt(canvasPoint(e));
   if (canvas.style) canvas.style.cursor = index >= 0 ? "pointer" : "";
@@ -704,10 +771,14 @@ function onKey(k) {
     tutorial.skip();
   } else if (state.mode === "play" && k === "b" && isSample()) {
     mock.doubleBlink(performance.now());
+  } else if (state.mode === "play" && k === "x" && isSample()) {
+    mock.talk(performance.now());
   } else if (state.mode === "play" && k === "f" && state.charge >= pulseCost()) {
     state.pulseQueued = true;
   } else if (state.mode === "win" && k === "l") {
     downloadReport();
+  } else if (state.mode === "win" && k === "c") {
+    downloadMemoryCard();
   } else if (state.mode === "win" && (k === "enter" || k === "r")) {
     tracker.reset();
     setMode("title");
@@ -719,6 +790,7 @@ function useSample(on) {
   if (on && !mock) {
     mock = new MockSignal(tracker);
     mock.onBlink((m) => onBlinkSignal(m, mock));
+    mock.onTalk((m) => onTalkSignal(m, mock));
   }
   const next = on ? mock : live;
   if (next === signal) return;
@@ -778,6 +850,8 @@ function resumeRun() {
 
 function syncMenu() {
   if (startButton) startButton.hidden = state.mode !== "title";
+  if (resultsMenu) resultsMenu.hidden = state.mode !== "win";
+  if (sampleButton && state.mode !== "title") sampleButton.hidden = true;
   if (titleMenu) titleMenu.hidden = state.mode !== "title";
   if (pauseButton) pauseButton.hidden = !PAUSABLE_MODES.includes(state.mode);
 }
@@ -793,6 +867,7 @@ function setMode(mode) {
   if (mode === "play" && state.mode !== "play") blinkGesture.pendingUs = null;
   state.mode = mode;
   state.modeTime = 0;
+  state.chartHover = null;
   if (state.controlsOpen) pauseMenu?.close();
   state.controlsOpen = false;
   if (state.menu) {
@@ -824,6 +899,7 @@ function finishCalibration() {
   state.tarot = [];
   state.tarotOffer = [];
   state.practiceWarnings = 0;
+  state.voiceRings = 0;
   // Difficulty and practice are fixed for the whole run; a chapter picked from the menu
   // starts clean, with no tarot cards, so its numbers are the chapter's own.
   state.run = { difficulty: settings.difficulty, practice: state.practice, startLevel: state.startLevel };
@@ -849,6 +925,14 @@ function loadLevel(index) {
     return { def, guard, fired: false };
   });
   for (const g of state.guards) g.sightScale = difficulty().sight;
+  // Names for the guard report: guard A, B… in patrol order, camera 1, 2…, and the hidden guards.
+  let guardN = 0;
+  let cameraN = 0;
+  for (const g of state.guards) {
+    if (g instanceof Camera) g.label = `camera ${++cameraN}`;
+    else if (g.startsDormant) g.label = "a hidden guard";
+    else g.label = `guard ${String.fromCharCode(65 + guardN++)}`;
+  }
   state.intelLeft = level.intel.map((p) => ({ ...p }));
   viewArt.ambient.reset(level);
   state.pebbles = PEBBLES_PER_LEVEL;
@@ -955,11 +1039,33 @@ function downloadReport() {
   link.download = `heartbeat-run-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.json`;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-  fx.float("RUN REPORT SAVED", W / 2, 690, COLORS.calm);
+  showSaveStatus("Run report saved (JSON)");
 }
 
-function addEvent(label) {
-  state.events.push({ tMs: performance.now(), label });
+function addEvent(label, detail) {
+  state.events.push(detail ? { tMs: performance.now(), label, detail } : { tMs: performance.now(), label });
+}
+
+/**
+ * What the guard report keeps for one moment: where, which guard, your pulse against the
+ * baseline the game was using, and how far away the guard was (metres). If the pulse was lost
+ * the game counts you as tense, so the report says that instead of a stale number.
+ */
+function guardDetail(kind, g, extra = {}) {
+  const nowMs = performance.now();
+  const p = state.player;
+  const lost = tracker.staleness(nowMs) > 8;
+  const bpm = tracker.smoothed;
+  return {
+    kind,
+    level: level.name.replace(/^\d+ · /, ""),
+    guard: g?.label ?? null,
+    bpm: lost || bpm == null ? null : bpm,
+    deltaBpm: lost || bpm == null || tracker.baseline == null ? null : bpm - tracker.baseline,
+    pulseLost: lost,
+    distanceMetres: g ? Math.hypot(g.x - p.x, g.y - p.y) / UNITS_PER_METRE : null,
+    ...extra,
+  };
 }
 
 /**
@@ -1240,6 +1346,7 @@ function update(dt, nowMs) {
   // --- detection.
   let seen = 0;
   let seenByCamera = false;
+  state.seenBy = null;
   state.respawnGrace = Math.max(0, state.respawnGrace - dt);
   const canBeSeen = !state.invisible && state.respawnGrace === 0;
   const sightings = state.guards.map((g) => (canBeSeen ? g.sees(p.x, p.y, stress) : 0));
@@ -1254,6 +1361,7 @@ function update(dt, nowMs) {
     for (const [i, g] of state.guards.entries()) {
       const s = sightings[i];
       if (s <= 0) continue;
+      if (s > seen) state.seenBy = g; // the watcher who sees you best, for the guard report
       seen = Math.max(seen, s);
       if (g instanceof Camera) {
         seenByCamera = true;
@@ -1329,7 +1437,12 @@ function advanceWaves(dt) {
         const listener = state.player;
         const heading = state.perspective === "third" ? listener.heading : -Math.PI / 2;
         sound.lanternCatch(g.x - listener.x, g.y - listener.y, heading);
-        addEvent("heard");
+        g.heardVoice = Boolean(wave.voice);
+        addEvent("heard", guardDetail(wave.voice ? "voice" : "heartbeat", g, {
+          ringMetres: wave.maxR / UNITS_PER_METRE,
+          // From where the ring started, which is where the guard will come to look.
+          distanceMetres: Math.hypot(g.x - wave.x, g.y - wave.y) / UNITS_PER_METRE,
+        }));
       }
     }
   }
@@ -1394,18 +1507,19 @@ function startLockdown() {
 }
 
 function getCaught(reason) {
-  if (state.run.practice) return practiceWarning(reason);
+  const detail = reason === "DOORS SEALED" ? guardDetail("doors", null) : guardDetail("spotted", state.seenBy);
+  if (state.run.practice) return practiceWarning(reason, detail);
   state.cur.caught += 1;
   state.caughtReason = reason;
   state.player.moving = false;
-  addEvent("caught");
+  addEvent("caught", detail);
   sound.caught();
   state.shake = 1;
   setMode("caught");
 }
 
 /** Practice mode: being spotted or running out of time only warns you; play carries on. */
-function practiceWarning(reason) {
+function practiceWarning(reason, detail) {
   state.practiceWarnings += 1;
   state.detection = 0;
   state.spotted = false;
@@ -1413,7 +1527,7 @@ function practiceWarning(reason) {
   if (reason === "DOORS SEALED" && level.def.escapeTimer) state.escape = level.def.escapeTimer;
   for (const g of state.guards) if (g.aware) g.aware = 0;
   sound.suspicious();
-  addEvent("warned");
+  addEvent("warned", detail);
   fx.showBanner(`PRACTICE · ${reason}`, reason === "DOORS SEALED" ? "The doors would have sealed. The timer starts again." :
     "This would have sent you back to the checkpoint. Keep going.", COLORS.guard, 2.2);
 }
@@ -2109,8 +2223,8 @@ function drawPings() {
     const r = waveRadius(wave);
     ctx.save();
     ctx.globalAlpha = 0.85 * (1 - wave.age / WAVE_LIFE);
-    ctx.strokeStyle = wave.stun ? COLORS.core : COLORS.player;
-    ctx.lineWidth = wave.stun ? 3 : 2;
+    ctx.strokeStyle = wave.stun ? COLORS.core : wave.voice ? COLORS.voice : COLORS.player;
+    ctx.lineWidth = wave.stun || wave.voice ? 3 : 2;
     ctx.beginPath();
     waveOutline(wave, r).forEach(([x, y], ray) => (ray === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
     ctx.closePath();
@@ -2139,11 +2253,11 @@ function drawFloorRings(project) {
     if (r < 2) continue;
     const fade = 1 - wave.age / WAVE_LIFE;
     ctx.save();
-    ctx.strokeStyle = wave.stun ? COLORS.core : COLORS.player;
+    ctx.strokeStyle = wave.stun ? COLORS.core : wave.voice ? COLORS.voice : COLORS.player;
     ctx.shadowColor = ctx.strokeStyle;
     ctx.shadowBlur = 10;
     ctx.globalAlpha = 0.9 * fade;
-    ctx.lineWidth = wave.stun ? 4 : 3;
+    ctx.lineWidth = wave.stun || wave.voice ? 4 : 3;
     ctx.beginPath();
     let open = false;
     const outline = waveOutline(wave, r);
@@ -2565,7 +2679,8 @@ function drawHud(nowMs) {
       msg = "He's checking the pebble · slip past while he looks away";
       col = GOLD_LIGHT;
     } else if (state.guards.some((guard) => guard.heardFlash > 0 && !guard.stunned)) {
-      msg = "He heard that beat · slip away from where you stood";
+      const voice = state.guards.some((guard) => guard.heardFlash > 0 && !guard.stunned && guard.heardVoice);
+      msg = voice ? "He heard your voice · slip away from where you stood" : "He heard that beat · slip away from where you stood";
       col = COLORS.guard;
     } else if (!inCover && level.inFirelight(state.player.x, state.player.y)) {
       msg = "In firelight · watchers spot you sooner · a pebble can douse it";
@@ -2605,10 +2720,17 @@ function drawHud(nowMs) {
   const pulsePercent = Math.round(pulseCost() * 100);
   const pulseLabel = state.pulseQueued ? "PULSE ON NEXT BEAT" : state.charge < pulseCost() ? `Pulse needs ${pulsePercent}%` : `F pulse (${pulsePercent}%)`;
   text(`${vanishLabel}  ·  ${pulseLabel}`, px + 16, py + 94, { size: 11, color: state.pulseQueued ? COLORS.core : "#c9bfa8", maxWidth: 282 });
-  drawPebbleCount(px + 16, py - 12);
-  drawBreathGauge(px + 16, py - 30);
+  // The keys for breath and pebbles, on their own dark strip so they read over any floor.
+  const hintRow = settings.largeText ? 26 : 22;
+  ctx.save();
+  ctx.fillStyle = settings.highContrast ? "rgba(5,9,8,0.92)" : "rgba(5,9,8,0.68)";
+  roundRect(px, py - 10 - hintRow * 2, 314, hintRow * 2 + 4, 6);
+  ctx.fill();
+  ctx.restore();
+  drawPebbleCount(px + 12, py - 14);
+  drawBreathGauge(px + 12, py - 14 - hintRow);
   if (state.tarot.length) {
-    text(state.tarot.map((card) => card.name).join(" · "), px + 298, py - 10, { size: 12, serif: true, align: "right", color: "#e9d5ff" });
+    text(state.tarot.map((card) => card.name).join(" · "), px + 298, py - 18 - hintRow * 2, { size: 12, serif: true, align: "right", color: "#e9d5ff" });
   }
 }
 
@@ -2623,7 +2745,7 @@ function drawBreathGauge(x, y) {
   ctx.restore();
   const label = breath.gasp > 0 ? "gasping · louder heartbeat" : breath.holding ? "holding breath · quieter heartbeat" :
     breath.air < 1 ? "catching breath" : "hold C to hold your breath";
-  text(label, x + w + 10, y, { size: 11, color: breath.gasp > 0 ? COLORS.alert : breath.holding ? "#9fd3ff" : "#c9bfa8" });
+  text(label, x + w + 10, y, { size: 14, color: breath.gasp > 0 ? COLORS.alert : breath.holding ? "#9fd3ff" : "#e4d8bd", maxWidth: 290 - w - 10 });
 }
 
 /** Three stone pips and the throw key, just above the nerves panel. */
@@ -2643,7 +2765,7 @@ function drawPebbleCount(x, y) {
   const throwHint = !blinkOn() ? "hold Q to aim · release to throw" : isSample() ? "hold Q to throw · B = blink twice" :
     live.blinksArriving() ? "hold Q to throw · or blink twice" : "hold Q to aim · release to throw";
   text(state.pebbles ? throwHint : "no pebbles left", x + PEBBLES_PER_LEVEL * 16 + 6, y,
-    { size: 11, color: state.pebbles ? "#c9bfa8" : "#7d7565" });
+    { size: 14, color: state.pebbles ? "#e4d8bd" : "#9a9080", maxWidth: 290 - PEBBLES_PER_LEVEL * 16 - 6 });
 }
 
 /** A gold sundial ring with the heart in it, pulsing on every real beat. */
@@ -2804,17 +2926,16 @@ function drawTitle() {
   const hasLivePulse = !live.serverMissing && !isSample() && live.phoneAlive();
   const actionLabel = hasLivePulse ? "CALIBRATE & PLAY" : "PLAY";
   if (startLabel && startLabel.textContent !== actionLabel) startLabel.textContent = actionLabel;
+  // Without a camera, PLAY itself starts the simulated pulse, and says so on the button.
+  if (startNote) startNote.hidden = hasLivePulse;
 
   text("HEARTBEAT", x - 4, 230, { size: 84, bold: true, serif: true, color: GOLD_LIGHT });
   text("STEALTH", x - 2, 312, { size: 84, bold: true, serif: true, color: "#e9cf94" });
   text("The guards can hear your heart.", x, 376, { size: 22, serif: true, color: "#efe4cc" });
 
-  if (hasLivePulse) {
-    keyLineLeft([{ key: "T" }, { text: "SAMPLE RUN" }], x, by + 87);
-    text("Keep your face and chest in view of the camera.", x, by + 115, { size: 13, color: "#d6dfd5" });
-  } else {
-    text("Sample pulse available without a camera.", x, by + 87, { size: 13, color: "#d6dfd5" });
-  }
+  // With a camera sending, a second button under PLAY offers the simulated pulse instead.
+  if (sampleButton) sampleButton.hidden = !hasLivePulse || state.mode !== "title";
+  if (hasLivePulse) text("Keep your face and chest in view of the camera.", x, 712, { size: 13, color: "#d6dfd5" });
 
   drawSignalBadge(x, 738);
   keyLineLeft([{ key: "N" }, { text: "MUTE" }, { text: "·" }, { key: "M" }, { text: "PREVIEW SAMPLE PULSE" }], x, 772);
@@ -2851,6 +2972,7 @@ function drawCalibration() {
   const bpm = tracker.smoothed;
   text(bpm ? `${Math.round(bpm)} bpm` : "-- bpm", W / 2, 560, { size: 36, bold: true, align: "center", color: COLORS.player });
   drawSignalBadge(W / 2 - 110, 610);
+  drawCameraCheck(W / 2 + 200, 196, 300, nowMsSafe());
   if (t > secs && n < minCalibrationReadings()) {
     const hint = signal.phoneHint ? `Camera says: ${signal.phoneHint}` : "Still waiting for steady readings. Check framing and light.";
     text(hint, W / 2, 650, { size: 14, align: "center", color: "#fbbf24" });
@@ -2858,6 +2980,70 @@ function drawCalibration() {
   if (state.calibrationOk) text("Baseline locked. Starting...", W / 2, 680, { size: 16, align: "center", color: COLORS.calm });
   text("Esc: back", W / 2, 705, { size: 11, align: "center", color: "#475569" });
   ctx.restore();
+}
+
+function nowMsSafe() {
+  return typeof performance !== "undefined" ? performance.now() : 0;
+}
+
+/** The camera's view of you, from what it already sends (status, framing hint, pulse confidence). */
+function cameraCheck(nowMs = nowMsSafe()) {
+  return fitCheck({
+    sample: isSample(),
+    alive: signal.phoneAlive(),
+    hint: signal.phoneHint ?? "",
+    status: signal.phoneStatus ?? "",
+    pulseFresh: tracker.staleness(nowMs) < 4,
+    confidence: tracker.lastConfidence,
+  });
+}
+
+const FIT_COLORS = { ok: "#4ade80", bad: "#f43f5e", weak: "#fbbf24", unknown: "#64748b", sample: "#c084fc" };
+
+/** Calibration: three lights (face, chest, light) and the camera's own words, right of the breathing guide. */
+function drawCameraCheck(x, y, w, nowMs) {
+  const check = cameraCheck(nowMs);
+  panel(x, y, w, 196, 0.72);
+  text(isSample() ? "CAMERA CHECK · SIMULATED" : "CAMERA CHECK", x + 18, y + 28, { size: 13, bold: true, color: GOLD_LIGHT });
+  [["FACE", check.face], ["CHEST", check.chest], ["LIGHT", check.light]].forEach(([name, light], i) => {
+    const ly = y + 62 + i * 34;
+    const col = FIT_COLORS[light.state] ?? FIT_COLORS.unknown;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(x + 30, ly - 5, 8, 0, Math.PI * 2);
+    ctx.fillStyle = col;
+    ctx.globalAlpha = light.state === "unknown" ? 0.55 : 1;
+    ctx.shadowColor = col;
+    ctx.shadowBlur = light.state === "ok" || light.state === "bad" ? 10 : 0;
+    ctx.fill();
+    ctx.restore();
+    text(name, x + 50, ly, { size: 14, bold: true, color: COLORS.text });
+    text(light.word, x + w - 18, ly, { size: 13, align: "right", color: col });
+  });
+  wrapText(check.message, x + 18, y + 160, w - 36, 2).forEach((line, i) =>
+    text(line, x + 18, y + 160 + i * 17, { size: 12, color: check.face.state === "bad" || check.chest.state === "bad" || check.light.state === "bad" ? "#fbbf24" : COLORS.dim }));
+}
+
+/** Splits `str` into at most `maxLines` lines that fit `width` at 12 px. */
+function wrapText(str, x, y, width, maxLines) {
+  ctx.save();
+  ctx.font = `${px(12)}px ${SANS}`;
+  const lines = [];
+  let line = "";
+  for (const word of String(str).split(/\s+/)) {
+    const next = line ? `${line} ${word}` : word;
+    if (ctx.measureText(next).width > width && line) {
+      lines.push(line);
+      line = word;
+    } else line = next;
+  }
+  if (line) lines.push(line);
+  ctx.restore();
+  if (lines.length > maxLines) {
+    lines.length = maxLines;
+    lines[maxLines - 1] += "…";
+  }
+  return lines;
 }
 
 const CHAPTER_FLAVOUR = [
@@ -3305,21 +3491,150 @@ function drawWin() {
     : state.run.startLevel ? "started from a chapter · best not recorded" : `best ever ${loadBest()}`;
   text(`${difficulty().label} · baseline ${tracker.calibratedBaseline ? Math.round(tracker.calibratedBaseline) : "--"} bpm at calibration, ${tracker.baseline ? Math.round(tracker.baseline) : "--"} at the end   ·   ${runNote}`, W / 2, 262, { size: 12, align: "center", color: COLORS.dim });
   panel(80, 278, W - 160, 400, 0.6);
-  drawRunChart(ctx, {
+  const chart = drawRunChart(ctx, {
     x: 100,
     y: 290,
-    w: W - 200,
+    w: 720,
     h: 376,
     history: tracker.history.filter((h) => h.tMs >= state.runStartMs - 500 && h.tMs <= state.runEndMs + 500),
     baseline: tracker.calibratedBaseline,
     startMs: state.runStartMs,
     endMs: state.runEndMs,
-    events: state.events.filter((e) => e.label !== "heard"),
+    events: chartEvents(),
   });
+  state.chartMarks = chart?.marks ?? [];
+  state.chartArea = { x: 100, y: 290, w: 720, h: 376 };
+  drawGuardReport(836, 290, W - 80 - 836 - 12, 376);
   const pulseSource = isSample() ? "simulated sample pulse" : "live camera pulse";
   text(`Your run · ${pulseSource}, smoothed over time.`, W / 2, 706, { size: 13, align: "center", color: COLORS.dim });
-  keyLine([{ key: "ENTER" }, { text: "PLAY AGAIN" }, { text: "   " }, { key: "L" }, { text: "SAVE RUN REPORT" }], W / 2, 744);
+  keyLine([{ key: "ENTER" }, { text: "PLAY AGAIN" }, { text: "   " }, { key: "L" }, { text: "SAVE RUN REPORT" },
+    { text: "   " }, { key: "C" }, { text: "SAVE MEMORY CARD" }], W / 2, 744);
+  if (state.chartHover) drawChartTooltip(state.chartHover);
   ctx.restore();
+}
+
+const EVENT_NAMES = {
+  ALARM: "alarm", caught: "caught", escaped: "escaped", help: "a guard called for help", scare: "a hidden guard jumped out",
+  stun: "guard stunned", douse: "brazier doused", pebble: "pebble thrown",
+};
+
+/** What a grouped chart label stands for: each event and its time, under the label. */
+function drawChartTooltip(mark) {
+  const lines = mark.events.slice(0, 8).map((e) => {
+    const name = /^L\d$/.test(e.label) ? `chapter ${e.label.slice(1)} starts` : EVENT_NAMES[e.label] ?? e.label;
+    return `${((e.tMs - state.runStartMs) / 1000).toFixed(1)} s  ${name}`;
+  });
+  if (mark.events.length > 8) lines.push(`+${mark.events.length - 8} more`);
+  const w = 240;
+  const h = 14 + lines.length * 18;
+  const x = clamp(mark.x - w / 2, 104, 100 + 720 - w - 4);
+  const y = mark.bottom + 6;
+  ctx.save();
+  ctx.fillStyle = "rgba(5,9,8,0.94)";
+  ctx.strokeStyle = GOLD;
+  ctx.lineWidth = 1;
+  ctx.fillRect(x, y, w, h);
+  ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+  ctx.restore();
+  lines.forEach((line, i) => text(line, x + 10, y + 20 + i * 18, { size: 12, color: GOLD_LIGHT, maxWidth: w - 20 }));
+}
+
+/** Chart markers: guard hearings and practice warnings are in the guard report beside it, so a
+ * long practice run does not bury the chart's top edge in labels. */
+function chartEvents() {
+  return state.events.filter((e) => e.label !== "heard" && e.label !== "warned");
+}
+
+/**
+ * Results screen: every moment a guard heard or saw you, with your pulse at the time, the ring
+ * size and how far away the guard was. The full list is in the saved run report.
+ */
+function drawGuardReport(x, y, w, h) {
+  const entries = runReport().guardReport;
+  ctx.save();
+  ctx.fillStyle = "rgba(13,20,36,0.9)";
+  ctx.fillRect(x, y, w, h);
+  ctx.restore();
+  text("GUARD REPORT", x + 14, y + 24, { size: 13, bold: true, color: GOLD_LIGHT });
+  if (isSample()) text("simulated pulse", x + w - 14, y + 24, { size: 11, align: "right", color: COLORS.camera });
+  text(guardSummaryText(entries), x + 14, y + 44, { size: 11, color: COLORS.dim, maxWidth: w - 28 });
+  if (!entries.length) {
+    text("No guard heard or saw you. A clean run.", x + 14, y + 76, { size: 13, color: COLORS.calm, maxWidth: w - 28 });
+    return;
+  }
+  const rows = 5;
+  entries.slice(0, rows).forEach((g, i) => {
+    const ry = y + 76 + i * 56;
+    const col = g.what === "heard you speak" ? COLORS.voice : g.what === "heard your heartbeat" ? COLORS.player : COLORS.guard;
+    const { when, who, numbers, tag } = guardLineParts(g);
+    text(when, x + 14, ry, { size: 11, color: COLORS.dim, maxWidth: w - 28 });
+    // A word tag as well as the colour, so the kinds stay apart without telling red from yellow.
+    const tagW = drawTag(tag, x + 14, ry + 16, col);
+    text(who.replace(/^practice: /, ""), x + 14 + tagW + 6, ry + 16, { size: 13, bold: true, color: col, maxWidth: w - 34 - tagW });
+    text(numbers, x + 14, ry + (settings.largeText ? 35 : 33), { size: 11, color: "#d8cdb4", maxWidth: w - 28 });
+  });
+  if (entries.length > rows) text(`+${entries.length - rows} more in the run report (L)`, x + 14, y + h - 10, { size: 11, color: COLORS.dim });
+}
+
+/** A small outlined word tag (HEART, VOICE, SEEN…) whose text sits on `baseline`. Returns its width. */
+function drawTag(label, x, baseline, color) {
+  ctx.save();
+  const size = px(10);
+  ctx.font = `bold ${size}px ${SANS}`;
+  const w = Math.ceil(ctx.measureText(label).width) + 10;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1;
+  roundRect(x + 0.5, baseline - Math.round(size * 0.8) - 3.5, w, Math.round(size * 0.8) + 7, 3);
+  ctx.stroke();
+  ctx.fillStyle = color;
+  ctx.textAlign = "left";
+  ctx.fillText(label, x + 5.5, baseline);
+  ctx.restore();
+  return w + 1;
+}
+
+/** C on the results screen (or the button): the run as one PNG picture, made here and downloaded. */
+function memoryCardCanvas() {
+  const card = document.createElement("canvas");
+  card.width = CARD_W;
+  card.height = CARD_H;
+  const cctx = card.getContext?.("2d");
+  if (!cctx) return null;
+  const score = totalScore();
+  const note = state.run.practice ? "practice run, not scored" : state.run.startLevel ? "started from a chapter" : "";
+  drawMemoryCard(cctx, {
+    score,
+    rank: rankLetter(score),
+    rankName: calmRank(score),
+    difficulty: difficulty().label,
+    note,
+    date: new Date().toISOString().slice(0, 10),
+    report: runReport(),
+    levels: state.levelStats,
+    chart: {
+      history: tracker.history.filter((h) => h.tMs >= state.runStartMs - 500 && h.tMs <= state.runEndMs + 500),
+      baseline: tracker.calibratedBaseline,
+      startMs: state.runStartMs,
+      endMs: state.runEndMs,
+      events: chartEvents(),
+    },
+  });
+  return card;
+}
+
+function downloadMemoryCard() {
+  const card = memoryCardCanvas();
+  if (!card?.toBlob) return false;
+  card.toBlob((blob) => {
+    if (!blob) return;
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = `heartbeat-card-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.png`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }, "image/png");
+  showSaveStatus("Memory card saved (PNG)");
+  return true;
 }
 
 function easeInOut(k) {
@@ -3349,6 +3664,11 @@ window.__hb = {
   release: onKeyUp,
   blink: (m) => onBlinkSignal(m, signal),
   blinkGesture,
+  talk: (m) => onTalkSignal(m, signal),
+  talkGesture,
+  cameraCheck,
+  memoryCardCanvas,
+  downloadMemoryCard,
   loadLevel,
   get settings() {
     return settings;

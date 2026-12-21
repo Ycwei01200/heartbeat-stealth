@@ -32,8 +32,8 @@ export class Effects {
     this.rings.push({ x, y, color, radius, width, life, max: life });
   }
 
-  float(text, x, y, color) {
-    this.floats.push({ text, x, y, color, life: 1.3, max: 1.3 });
+  float(text, x, y, color, life = 1.3) {
+    this.floats.push({ text, x, y, color, life, max: life });
   }
 
   /** A banner that slides in near the top of the view, holds, then fades. */

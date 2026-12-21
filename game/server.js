@@ -113,6 +113,11 @@ function parseSignal(text) {
   if (m.type === "blink") {
     return { type: "blink", t: num(m.t, 0, Number.MAX_SAFE_INTEGER) ? m.t : 0, source };
   }
+  // The camera saw the player talking (sent when it starts, then about once a second while it
+  // lasts), stamped with the SDK's timestamp (µs). The game turns it into a loud voice ring.
+  if (m.type === "talk") {
+    return { type: "talk", t: num(m.t, 0, Number.MAX_SAFE_INTEGER) ? m.t : 0, source };
+  }
   if (m.type === "status") {
     return { type: "status", status: String(m.status || "").slice(0, 40), hint: String(m.hint || "").slice(0, 120), source };
   }

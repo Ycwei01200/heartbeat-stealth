@@ -77,3 +77,19 @@ test("a blink from the camera is checked and forwarded to the game over the WebS
   assert.deepEqual({ ...received[0], receivedAt: 0 }, { type: "blink", t: 1766300000033000, source: "laptop", receivedAt: 0 });
   assert.deepEqual({ ...received[1], receivedAt: 0 }, { type: "blink", t: 0, source: "phone", receivedAt: 0 });
 });
+
+test("talking from the camera is checked and forwarded to the game like a blink", async (t) => {
+  await startServer(t);
+  const socket = new WebSocket(`ws://127.0.0.1:${PORT}/ws`);
+  t.after(() => socket.close());
+  await new Promise((resolve, reject) => socket.once("open", resolve).once("error", reject));
+  const received = [];
+  socket.on("message", (data) => received.push(JSON.parse(data)));
+  const post = (body) => fetch(`http://127.0.0.1:${PORT}/api/signal`, { method: "POST", body: JSON.stringify(body) });
+  assert.equal((await post({ type: "talk", t: 1766300000500000, source: "laptop" })).status, 204);
+  assert.equal((await post({ type: "talk", t: -5 })).status, 204, "a bad timestamp is replaced, not trusted");
+  await wait(200);
+  assert.equal(received.length, 2);
+  assert.deepEqual({ ...received[0], receivedAt: 0 }, { type: "talk", t: 1766300000500000, source: "laptop", receivedAt: 0 });
+  assert.deepEqual({ ...received[1], receivedAt: 0 }, { type: "talk", t: 0, source: "phone", receivedAt: 0 });
+});

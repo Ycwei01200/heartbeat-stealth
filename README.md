@@ -38,10 +38,13 @@ phone connection, so the title screen offers the sample run straight away (press
 2. Stand still in the shade and watch Shadow charge; hold **P** to fake panic and watch the rings grow
    and the nearest guard turn toward you.
 3. Hold **Q** and throw a pebble at a brazier: the fire goes out and the spot becomes shade. Press
-   **B** to throw one the way a double blink at the laptop camera does.
+   **B** to throw one the way a double blink at the laptop camera does. Press **X** to act out talking:
+   an orange voice ring, bigger than a calm heartbeat, goes out and nearby patrols come to look.
 4. Hold **C** next to a patrol to hold your breath, then hear the gasp.
-5. Grab the core, survive the alarm, reach the exit. On the results screen press **L** to save the
-   run's numbers (pulse rise at the alarm, time back to baseline, breathing).
+5. Grab the core, survive the alarm, reach the exit. The results screen lists every time a guard heard
+   or saw you (guard report: when, which guard, your pulse against your baseline, ring size and
+   distance). Press **C** to save a memory card picture (PNG) of the run, or **L** to save the run's
+   numbers (pulse rise at the alarm, time back to baseline, breathing, the guard report) as JSON.
 
 Short on time? **Chapters** on the title screen jumps straight to any chapter in the web demo (tick
 **Practice mode** so being spotted only warns you), and **Manual** explains every mechanic with pictures.
@@ -100,6 +103,17 @@ blinks are ignored for 1.5 s; and blinks that reach the game more than 1.5 s lat
 the camera or Wi-Fi stalled) are dropped. Add `?blink=off` to the page address to turn it off, or
 `?blinkgap=900` to allow a slower double blink. In a sample run, press **B** to act out a double blink.
 
+**Talking is loud.** With the laptop camera, the SDK's talking detection (`MetricType.TALKING`) is
+requested too. When you start speaking, and about once a second while you keep talking, your voice
+goes out as an orange ring 12 m across, through the same hearing rules as a heartbeat ring (walls
+muffle it), even while you are vanished. After a voice ring, talking sends no new one for 1.5 s, and
+messages that arrive late are dropped, like blinks. Turn it off in Settings (or `?talk=off`) when you
+want to narrate a run. In a sample run, press **X** to act out talking.
+
+**Camera check.** While calibrating, three lights show FACE, CHEST and LIGHT, read from the SDK's
+framing hint, its status and each pulse reading's confidence. A light is green only when pulse
+readings are arriving and the SDK names no problem of that kind; with no data it stays grey.
+
 Hold **C** to hold your breath: for up to 3 seconds your heartbeat rings shrink to about a third, then you gasp
 and they grow for a moment. It changes the noise, not your measured pulse, so timing it is the skill.
 
@@ -149,7 +163,9 @@ SDK's hint every 10 s. The helper sends pulse and breathing rate by default; slo
 charges Shadow faster in the game. `BREATHING=0 npm start` asks the SDK for pulse only.
 It also asks for blinks (blink twice to throw a pebble); `BLINK=0 npm start` leaves them out, and
 `BLINK_LOG=1 npm start` prints each blink the SDK reports, to check detection before playing.
-The phone app does not send blinks yet.
+It asks for talking as well (speaking sends a voice ring); `TALK=0 npm start` leaves it out, and
+`TALK_LOG=1 npm start` prints each talk message sent.
+The phone app does not send blinks or talking yet.
 
 ### 1b. Phone app (camera on a stand, away from the screen)
 
@@ -197,10 +213,12 @@ lamps, sit fairly still. The first pulse value takes about 12 seconds.
 `←` / `→` turn the view with the keyboard · scroll to adjust the third-person camera distance ·
 `V` toggles overhead view ·
 `Shift` sneak · `Space` vanish · `F` pulse attack · hold `Q` to aim a pebble, release to throw (or blink twice at the laptop camera) · hold `C` to hold your breath · `1`–`3` choose tarot · `G` cinematic effects on/off · `N` mute · `Esc` or `H` pause during a mission.
-Sample run only: hold `P` to act out panic, `B` to act out a double blink.
+Sample run only: hold `P` to act out panic, `B` to act out a double blink, `X` to act out talking.
+Results screen: `C` saves the memory card (PNG), `L` the run report (JSON); both are made in the
+browser only when you ask and are not uploaded.
 
 The title screen and the pause menu also open **Settings** (difficulty Easy / Normal / Hard, large
-text, high contrast, motion effects, cinematic effects, mute, blink-to-throw; kept in the browser),
+text, high contrast, motion effects, cinematic effects, mute, blink-to-throw, guards hear you talk; kept in the browser),
 the illustrated **Manual**, and from the title **Chapters** (each chapter opens after you clear the one
 before it; the web demo and sample runs open all three). Normal difficulty is the game as tuned; Easy
 and Hard only scale the heartbeat rings, guard hearing and sight, and how fast Shadow charges. Under
@@ -251,7 +269,7 @@ Tests: `cd game && npm test`.
   laptop helper the webcam light is on and the terminal window shows its status; in the optional
   phone app the camera preview is always visible.
 - The SDK turns camera frames into numbers. The game only receives those numbers (pulse, SDK
-  confidence, breathing rate, blink times, framing hint). The laptop helper sends them to the game on the same
+  confidence, breathing rate, blink times, when you are talking, framing hint). The laptop helper sends them to the game on the same
   computer; the phone app processes frames **on the phone** and sends only to the laptop address you
   type in.
 - The game server keeps readings in memory for the current session only and writes nothing to disk.

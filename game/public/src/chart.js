@@ -18,7 +18,7 @@ export function drawRunChart(ctx, { x, y, w, h, history, baseline, startMs, endM
     ctx.textAlign = "center";
     ctx.fillText("No pulse readings were received during the run.", x + w / 2, y + h / 2);
     ctx.restore();
-    return;
+    return { marks: [] };
   }
 
   const values = history.map((s) => s.smoothed).concat(baseline ? [baseline] : []);
@@ -83,22 +83,64 @@ export function drawRunChart(ctx, { x, y, w, h, history, baseline, startMs, endM
   for (const s of history) ctx.fillRect(toX(s.tMs) - 1.5, toY(Math.min(hi, Math.max(lo, s.raw))) - 1.5, 3, 3);
   ctx.restore();
 
-  // events
-  ctx.textAlign = "center";
-  for (const e of events) {
-    const ex = toX(e.tMs);
-    if (ex < cx || ex > cx + cw) continue;
-    const col = e.label === "ALARM" ? "#f43f5e" : e.label === "caught" ? "#fbbf24" : "#4ade80";
-    ctx.strokeStyle = col;
-    ctx.lineWidth = 1;
-    ctx.setLineDash([2, 3]);
-    ctx.beginPath();
-    ctx.moveTo(ex, cy);
-    ctx.lineTo(ex, cy + ch);
-    ctx.stroke();
+  // Events: a dotted line for each, and one label per group of events too close to label apart,
+  // so even a long practice run with many warnings never stacks labels on top of each other.
+  const marks = groupEventLabels(
+    events.map((e) => ({ ...e, x: toX(e.tMs) })).filter((e) => e.x >= cx && e.x <= cx + cw),
+    (str) => ctx.measureText(str).width,
+    { left: cx, right: cx + cw },
+  );
+  for (const m of marks) {
+    for (const e of m.events) {
+      ctx.strokeStyle = eventColor(e.label);
+      ctx.lineWidth = 1;
+      ctx.setLineDash([2, 3]);
+      ctx.beginPath();
+      ctx.moveTo(e.x, cy);
+      ctx.lineTo(e.x, cy + ch);
+      ctx.stroke();
+    }
     ctx.setLineDash([]);
-    ctx.fillStyle = col;
-    ctx.fillText(e.label, ex, cy + 12);
+    ctx.fillStyle = eventColor(m.label === m.events[0].label ? m.label : strongest(m.events));
+    ctx.textAlign = "center";
+    ctx.fillText(m.label, m.x, cy + 12);
+    m.top = cy;
+    m.bottom = cy + 18;
   }
   ctx.restore();
+  return { marks };
+}
+
+const PRIORITY = ["ALARM", "caught", "escaped"];
+const eventColor = (label) => (label === "ALARM" ? "#f43f5e" : label === "caught" ? "#fbbf24" : "#4ade80");
+const strongest = (events) => PRIORITY.find((p) => events.some((e) => e.label === p)) ?? events[0].label;
+
+/**
+ * Groups chart events into labels that never overlap: each label is centred on its events, and a
+ * label that would touch the one before it merges with it ("3 events", or "pebble ×2" when they
+ * are all the same). Returns [{ x, left, right, label, events }] left to right. Pure, for tests.
+ */
+export function groupEventLabels(events, measure, { left = -Infinity, right = Infinity, gap = 6 } = {}) {
+  const sorted = [...events].sort((a, b) => a.x - b.x);
+  const marks = [];
+  const labelFor = (list) => {
+    if (list.length === 1) return list[0].label;
+    const same = list.every((e) => e.label === list[0].label);
+    return same ? `${list[0].label} ×${list.length}` : `${list.length} events`;
+  };
+  const place = (list) => {
+    const label = labelFor(list);
+    const w = measure(label);
+    const mid = list.reduce((a, e) => a + e.x, 0) / list.length;
+    const x = Math.min(Math.max(mid, left + w / 2), right - w / 2);
+    return { x, left: x - w / 2, right: x + w / 2, label, events: list };
+  };
+  for (const e of sorted) {
+    let mark = place([e]);
+    while (marks.length && mark.left < marks[marks.length - 1].right + gap) {
+      mark = place([...marks.pop().events, ...mark.events]);
+    }
+    marks.push(mark);
+  }
+  return marks;
 }
